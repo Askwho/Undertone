@@ -45,6 +45,8 @@ jobs:
           $text = Get-Content CHANGELOG.md -Raw
           $m = [regex]::Match($text, "(?ms)^## $([regex]::Escape($v))\b[^\n]*\n(.*?)(?=^## |\z)")
           $notes = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "See CHANGELOG.md." }
+          # The changelog wraps its bullets; GitHub would show each wrap as a line break.
+          $notes = $notes -replace "\r?\n  +(?=\S)", " "
           $delim = "NOTES_$(New-Guid)"
           "notes<<$delim`n$notes`n$delim" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
 
