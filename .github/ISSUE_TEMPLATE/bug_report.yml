@@ -1,0 +1,35 @@
+name: Something's wrong
+description: Undertone did something it shouldn't, or didn't do something it should.
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How do you make it happen?
+      description: The steps, if you know them. "It just happens sometimes" is fine too.
+  - type: input
+    id: version
+    attributes:
+      label: Undertone version
+      description: Shown at the bottom of Settings, under Undertone.
+      placeholder: "0.6.0"
+  - type: input
+    id: game
+    attributes:
+      label: Game (if a game was involved)
+      description: The game, and whether it runs fullscreen, borderless or windowed.
+  - type: textarea
+    id: log
+    attributes:
+      label: The log
+      description: >
+        Drag undertone.log here from %LOCALAPPDATA%\com.undertone.player\ (paste that path
+        into File Explorer's address bar). It can include the addresses of feeds that failed,
+        audiobook folder paths and the paths of imported files, so look it over first if
+        that matters to you.

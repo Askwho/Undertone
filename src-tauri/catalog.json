@@ -1,0 +1,100 @@
+{
+  "about": "What Undertone knows about series before it reads a file: their order, their threads and when each book came out. A file of the same shape named catalog.json in Undertone's data folder is laid over this one (a series with the same name replaces the one here). n is the book's place in the series; thread is the strand of the series it belongs to; aka lists other titles it goes by. Books on a series' shelf that aren't listed go in the thread named by 'others'.",
+  "series": [
+    {
+      "name": "Discworld",
+      "author": "Terry Pratchett",
+      "aliases": ["Discworld Novels", "The Discworld", "Discworld Series"],
+      "others": "Others",
+      "books": [
+        { "n": 1, "year": 1983, "title": "The Colour of Magic", "aka": ["The Color of Magic"], "thread": "Rincewind and the Wizards" },
+        { "n": 2, "year": 1986, "title": "The Light Fantastic", "thread": "Rincewind and the Wizards" },
+        { "n": 3, "year": 1987, "title": "Equal Rites", "thread": "The Witches" },
+        { "n": 4, "year": 1987, "title": "Mort", "thread": "Death" },
+        { "n": 5, "year": 1988, "title": "Sourcery", "thread": "Rincewind and the Wizards" },
+        { "n": 6, "year": 1988, "title": "Wyrd Sisters", "thread": "The Witches" },
+        { "n": 7, "year": 1989, "title": "Pyramids", "thread": "Ancient Civilisations" },
+        { "n": 8, "year": 1989, "title": "Guards! Guards!", "thread": "The City Watch" },
+        { "n": 9, "year": 1990, "title": "Eric", "aka": ["Faust Eric"], "thread": "Rincewind and the Wizards" },
+        { "n": 10, "year": 1990, "title": "Moving Pictures", "thread": "Industrial Revolution" },
+        { "n": 11, "year": 1991, "title": "Reaper Man", "thread": "Death" },
+        { "n": 12, "year": 1991, "title": "Witches Abroad", "thread": "The Witches" },
+        { "n": 13, "year": 1992, "title": "Small Gods", "thread": "Ancient Civilisations" },
+        { "n": 14, "year": 1992, "title": "Lords and Ladies", "thread": "The Witches" },
+        { "n": 15, "year": 1993, "title": "Men at Arms", "thread": "The City Watch" },
+        { "n": 16, "year": 1994, "title": "Soul Music", "thread": "Death" },
+        { "n": 17, "year": 1994, "title": "Interesting Times", "thread": "Rincewind and the Wizards" },
+        { "n": 18, "year": 1995, "title": "Maskerade", "thread": "The Witches" },
+        { "n": 19, "year": 1996, "title": "Feet of Clay", "thread": "The City Watch" },
+        { "n": 20, "year": 1996, "title": "Hogfather", "thread": "Death" },
+        { "n": 21, "year": 1997, "title": "Jingo", "thread": "The City Watch" },
+        { "n": 22, "year": 1998, "title": "The Last Continent", "thread": "Rincewind and the Wizards" },
+        { "n": 23, "year": 1998, "title": "Carpe Jugulum", "thread": "The Witches" },
+        { "n": 24, "year": 1999, "title": "The Fifth Elephant", "thread": "The City Watch" },
+        { "n": 25, "year": 2000, "title": "The Truth", "thread": "Industrial Revolution" },
+        { "n": 26, "year": 2001, "title": "Thief of Time", "thread": "Death" },
+        { "n": 27, "year": 2001, "title": "The Last Hero", "thread": "Rincewind and the Wizards" },
+        { "n": 28, "year": 2001, "title": "The Amazing Maurice and His Educated Rodents", "aka": ["The Amazing Maurice"], "thread": "Standalones" },
+        { "n": 29, "year": 2002, "title": "Night Watch", "thread": "The City Watch" },
+        { "n": 30, "year": 2003, "title": "The Wee Free Men", "thread": "Tiffany Aching" },
+        { "n": 31, "year": 2003, "title": "Monstrous Regiment", "thread": "Standalones" },
+        { "n": 32, "year": 2004, "title": "A Hat Full of Sky", "thread": "Tiffany Aching" },
+        { "n": 33, "year": 2004, "title": "Going Postal", "thread": "Industrial Revolution" },
+        { "n": 34, "year": 2005, "title": "Thud!", "thread": "The City Watch" },
+        { "n": 35, "year": 2006, "title": "Wintersmith", "thread": "Tiffany Aching" },
+        { "n": 36, "year": 2007, "title": "Making Money", "thread": "Industrial Revolution" },
+        { "n": 37, "year": 2009, "title": "Unseen Academicals", "thread": "Rincewind and the Wizards" },
+        { "n": 38, "year": 2010, "title": "I Shall Wear Midnight", "thread": "Tiffany Aching" },
+        { "n": 39, "year": 2011, "title": "Snuff", "thread": "The City Watch" },
+        { "n": 40, "year": 2013, "title": "Raising Steam", "thread": "Industrial Revolution" },
+        { "n": 41, "year": 2015, "title": "The Shepherd's Crown", "thread": "Tiffany Aching" }
+      ]
+    },
+    {
+      "name": "The Last Angel",
+      "author": "Proximal Flame",
+      "others": "Stories from the Angelverse",
+      "books": [
+        { "n": 1, "title": "The Last Angel", "thread": "The novels" },
+        { "n": 2, "title": "The Last Angel: Ascension", "aka": ["Ascension"], "thread": "The novels" },
+        { "n": 3, "title": "The Last Angel: The Hungry Stars", "aka": ["The Hungry Stars"], "thread": "The novels" }
+      ]
+    },
+    {
+      "name": "The Human Reach",
+      "author": "John J. Lumpkin",
+      "aliases": ["Human Reach"],
+      "books": [
+        { "n": 1, "year": 2011, "title": "Through Struggle, the Stars" },
+        { "n": 2, "year": 2013, "title": "The Desert of Stars" },
+        { "n": 3, "title": "The Passing of the Night" },
+        { "n": 4, "title": "Seizing Time's Wheel" }
+      ]
+    },
+    {
+      "name": "Commonwealth Saga",
+      "author": "Peter F. Hamilton",
+      "aliases": ["The Commonwealth Saga"],
+      "books": [
+        { "n": 1, "year": 2004, "title": "Pandora's Star" },
+        { "n": 2, "year": 2005, "title": "Judas Unchained" }
+      ]
+    },
+    {
+      "name": "The Fear Saga",
+      "author": "Stephen Moss",
+      "aliases": ["Fear Saga"],
+      "books": [
+        { "n": 1, "title": "Fear the Sky" },
+        { "n": 2, "title": "Fear the Survivors" },
+        { "n": 3, "title": "Fear the Future" }
+      ]
+    },
+    {
+      "name": "Askwho Casts The Classics",
+      "aliases": ["Askwho Casts The Classics: The Full Cast Edition", "Askwho Casts The Classics - Full Cast Edition", "Askwho Casts The Classics (Full Cast Edition)"],
+      "threadsBy": "author",
+      "books": []
+    }
+  ]
+}

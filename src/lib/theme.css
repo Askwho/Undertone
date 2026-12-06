@@ -1,0 +1,320 @@
+/*
+  Undertone: a late-night listening room.
+  Three channels carry meaning everywhere they appear:
+    brass = the podcast, teal = the game, lilac = voice chat.
+*/
+:root {
+  --bg: #18151e;
+  --bg-deep: #131017;
+  --surface: #211d29;
+  --surface-2: #2a2534;
+  --surface-3: #342e40;
+  --line: #3a3347;
+  --line-soft: #2e2839;
+  --text: #eee8dc;
+  --muted: #a8a0b3;
+  --faint: #756d80;
+
+  --brass: #e0b66c;
+  --brass-soft: #e0b66c26;
+  --brass-ink: #241a08;
+  --teal: #6fc2b5;
+  --teal-soft: #6fc2b524;
+  --lilac: #b8a1ee;
+  --lilac-soft: #b8a1ee26;
+  --danger: #ec8f86;
+
+  --sans: "Figtree Variable", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --serif: "Newsreader Variable", Georgia, "Times New Roman", serif;
+
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 16px;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  color-scheme: dark;
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--bg);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+}
+
+html.overlay-doc,
+html.overlay-doc body {
+  background: transparent;
+}
+
+#app {
+  height: 100%;
+}
+
+/* Pictures and links are part of the furniture: pressing on one never starts the
+   browser's own drag (which would also cut short a drag of the row it sits in). */
+img,
+a {
+  -webkit-user-drag: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.serif {
+  font-family: var(--serif);
+  font-optical-sizing: auto;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--surface-3);
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--line);
+  background-clip: padding-box;
+  border: 3px solid transparent;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Shared controls */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 550;
+  font-size: 13px;
+  transition: background 120ms var(--ease);
+  white-space: nowrap;
+}
+.btn:hover {
+  background: var(--surface-3);
+}
+.btn.primary {
+  background: var(--brass);
+  color: var(--brass-ink);
+}
+.btn.primary:hover {
+  background: #ebc47f;
+}
+.btn.quiet {
+  background: transparent;
+  color: var(--muted);
+}
+.btn.quiet:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  color: var(--muted);
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+.icon-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* A row of mutually exclusive choices. */
+.seg {
+  display: inline-flex;
+  background: var(--bg-deep);
+  border-radius: 999px;
+  padding: 3px;
+}
+.seg button {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.seg button:hover {
+  color: var(--text);
+}
+.seg button.on {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.field {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--r-md);
+  background: var(--bg-deep);
+  border: 1px solid var(--line-soft);
+  outline: none;
+  user-select: text;
+}
+.field:focus {
+  border-color: var(--brass);
+}
+
+/* An on/off switch: <input type="checkbox" class="switch">. */
+input.switch {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--surface-3);
+  box-shadow: inset 0 0 0 1px var(--line);
+  cursor: pointer;
+  transition: background 140ms var(--ease), box-shadow 140ms var(--ease);
+}
+input.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--muted);
+  transition: transform 160ms var(--ease), background 140ms var(--ease);
+}
+input.switch:hover::after {
+  background: var(--text);
+}
+input.switch:checked {
+  background: var(--brass);
+  box-shadow: none;
+}
+input.switch:checked::after {
+  transform: translateX(16px);
+  background: var(--brass-ink);
+}
+input.switch:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+  border-radius: 999px;
+}
+
+/* A slider: <input type="range" class="slider" style="--v: 40%">. --c picks the channel colour. */
+input[type="range"].slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"].slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 4px;
+  background: linear-gradient(to right, var(--c, var(--brass)) var(--v, 0%), #ffffff1a var(--v, 0%));
+}
+input[type="range"].slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 999px;
+  background: var(--text);
+  box-shadow: 0 1px 4px #0008;
+  transition: transform 120ms var(--ease);
+}
+input[type="range"].slider:hover::-webkit-slider-thumb,
+input[type="range"].slider:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.2);
+}
+input[type="range"].slider:focus-visible {
+  outline: none;
+}
+input[type="range"].slider:focus-visible::-webkit-slider-runnable-track {
+  box-shadow: 0 0 0 2px var(--bg-deep), 0 0 0 4px var(--c, var(--brass));
+}
+input[type="range"].slider:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* A key cap. */
+kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px 6px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.45;
+  text-align: center;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}

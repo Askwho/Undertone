@@ -1,0 +1,163 @@
+# Changelog
+
+## 0.6.0 (6 December 2026)
+
+The first version for sharing.
+
+- **Updates itself.** Undertone checks for a new version at launch and every six hours,
+  and lets you know in Settings (and with "Update" in the sidebar). One click installs
+  it: your place is saved, game volumes are put back, and the new version starts. Nothing
+  is installed without asking, and automatic checks can be turned off.
+- **Start with Windows.** Turn this on in Settings to launch Undertone in the tray when
+  Windows starts (off unless you turn it on).
+- **A new Undertone section in Settings.** Sits at the end of Settings with your version,
+  update controls, and links to the project page and to report a problem.
+- **A proper installer** for each release, built on GitHub. It installs for you alone,
+  with no administrator prompt.
+- **New data folder name.** Undertone now keeps its library in `com.undertone.player`
+  folders. A library from an earlier version moves there by itself on first launch.
+- The first-run search for audiobooks no longer includes a folder only one PC had.
+
+## 0.5.1 (15 November 2026)
+
+### Audiobooks, curated
+
+- **A series opens in series order**, not A to Z, even when its files carry no numbers.
+- **A built-in catalogue of series.** Includes the order of the books, the threads a long
+  series falls into, and when each came out. Discworld is in it in full (41 novels),
+  along with The Last Angel, The Human Reach, the Commonwealth Saga and The Fear Saga. A
+  book is matched by its title, and by its author when it is outside the series' folder,
+  so a Discworld book anywhere in the library joins the Discworld shelf. Your own
+  `catalog.json` beside the library adds series or corrects them.
+- **Three ways to lay out a shelf.** View a shelf by its threads (for Discworld:
+  Rincewind and the Wizards, The Witches, Death, The City Watch, and so on, each in
+  order), in order as one list (each book with its number and year), or A to Z. Your
+  choice is remembered.
+- **Automatic shelf grouping.** Shelves the catalogue doesn't know divide themselves where
+  that helps: by author when they hold several people's books, or by story when titles run
+  "Story - Episode". Under a story's heading, a book shows only its own part of the title.
+- **Only the best edition is on the shelf.** When the same book is held more than once
+  anywhere in the library, Undertone picks one: the whole book first, then a full-cast
+  production, then the newest. The others stay off the shelf with the reason ("Superseded
+  by …, the full-cast production") and can be put back.
+- A book's page shows its thread and year, and lists its **other editions** with where
+  each is.
+- A book you are part-way through stays under "Carry on listening" even if a better
+  edition has since been found.
+- A shelf's play button resumes the book you are in the middle of, or starts the first one
+  not yet heard, in series order.
+- Series numbers now sit in the line under each title rather than on the cover, where they
+  hid cover art that already carries them.
+
+## 0.5.0 (14 November 2026)
+
+### Fixed: coming back to the wrong place after a restart
+
+- **What was playing is no longer lost when the PC restarts.** Undertone kept "the episode
+  in the player" in its settings file. The window holds its own copy of the settings, read
+  once at launch, and wrote the whole copy back whenever a setting was saved, a volume
+  change included. So after any volume change, the file again named whatever had been
+  playing when Undertone was started; on the next launch the player came up with that
+  older episode, or empty if it had since been finished. Your place in the episode was
+  still in the library, but nothing pointed at it. What is in the player is now kept by
+  the app itself, in the library database, and the settings file no longer carries it.
+- The same stale copy put back the remembered per-game volume levels set from a hotkey or
+  the in-game controls. The window's copy now follows those changes.
+- **Saved to the disk, not just to Windows.** The library used a mode that can lose
+  everything since its last tidy-up if the PC crashes or loses power. Each change now
+  reaches the disk before it counts as saved.
+- **Undertone is told when Windows is shutting down**, restarting or signing out, and
+  saves the second it had reached (it used to rely on the last five-second save) and puts
+  game volumes back.
+- Starting again after a restart backs up a few seconds, as resuming after a pause does.
+
+### Audiobooks
+
+- **A library of audiobooks, played from the folders they are already in.** Nothing is
+  copied. See "Audiobooks" in the README for how books are recognised: single files with
+  chapters, books in several parts, folders of chapters, and podcast feeds kept on this
+  PC (a book still being made, read from the disk).
+- Shelves for series and collections, covers from the files or the folder (a cloth
+  binding with the title where a book has none), search, and a page for each book with its
+  chapters, your place, bookmarks, and its own speed and silence trimming.
+- Duplicates, review clips, samples, pilots and older copies are kept off the shelves,
+  each with the reason, and can be put on them.
+- **The player shows a book a chapter at a time**, in the window and in the in-game
+  controls, with the book's own progress beside it. Chapter keys work across files; the
+  sleep timer can stop at the end of the chapter.
+- **One key between your book and your podcasts**: `B`, the hotkey `Ctrl+Alt+B`, the tray
+  menu, the button beside the transport, or `--swap`. Each waits where you left it.
+- When Up next runs out, Undertone goes back to your audiobook (it can be turned off).
+- Finishing a book in a numbered series starts the next.
+- Audiobooks is `Ctrl+6`; History moves to `Ctrl+7`.
+- Undertone never deletes a file outside its own cache.
+
+## 0.4.0 (12 November 2026)
+
+- **The Inbox**, a second list beside New episodes. New episodes still lists every
+  unplayed episode. The Inbox holds the recent ones (3 days, a week, 2 weeks or a month)
+  for you to go through: queue what you want, dismiss the rest. Dismissing sticks. You
+  can dismiss one episode, a day, everything from one podcast, or all of it, each with
+  Undo; the Dismissed tab lists what you dismissed and puts any of it back. Episodes in
+  Up next leave the Inbox. A podcast can be kept out of it altogether (Playback, on its
+  page). The sidebar shows how many are waiting.
+- Going through the Inbox from the keyboard: `↓` `↑` move, `Q` adds to Up next
+  (`Shift+Q` plays next), `Delete` dismisses, `Ctrl+Z` undoes.
+- **Fixed: dragging in Up next did nothing.** It relied on the browser's drag and drop,
+  which Windows webviews hand to the system. Dragging is now done directly: the episode
+  follows the pointer, the others slide out of its way, the page scrolls when you reach
+  its edge, and Esc cancels. Drag by the handle, or anywhere on the row.
+- Keep playing never picks an episode you dismissed.
+- `Ctrl+Z` undoes whatever the message at the bottom is offering to undo.
+
+## 0.3.0 (12 November 2026)
+
+A pass over look, feel and ease of use, in the window and in the game.
+
+### In the game
+
+- The in-game controls list their own keys: press `?` (or the keyboard button).
+- New keys there: `Shift+←` and `Shift+→` for chapters, `M` to mute, `S` for the sleep
+  timer (15, 30, 45, 60 minutes, end of episode, off). The sleep timer shows in the panel.
+- The pop-up for a volume hotkey shows the new level as a bar, in the podcast's or the
+  game's colour.
+- Fixed: clicking the desktop or the taskbar made Undertone follow "Program Manager" as
+  the game, and with it every app started from the Start menu. The Windows shell is now
+  never the game; whoever was being followed stays followed.
+
+### In the window
+
+- Right-click an episode for a menu of everything you can do with it; the same menu is
+  behind the `⋯` at the end of each row. Podcasts in the grid have one too.
+- Undo, from the message at the bottom, for: marking an episode played (it goes back to
+  the second you left it at), removing from Up next, clearing Up next, and marking a
+  whole podcast played.
+- A keyboard reference (`?`), and more keys: `Ctrl+1` to `Ctrl+5` for the pages, `Ctrl+,`
+  for Settings, `M` mute, `N` next, `Shift+←`/`Shift+→` chapters, `Ctrl+↑`/`Ctrl+↓`
+  volume, `Esc` closes whatever is on top. The mouse's back button goes back.
+- Back returns you to where you were on the page, not the top.
+- The window remembers its size, position and whether it was maximised.
+- Downloads show their progress on the episode, and tell you if one fails.
+- Chapter buttons beside the skip buttons when an episode has chapters.
+- Settings: real switches, one aligned column of controls, links that jump between
+  sections, a little screen for choosing where the in-game controls appear, and each
+  option explained beside it.
+- A podcast's page keeps its main actions in view and moves the rest (mark all played,
+  website, copy the feed address, unsubscribe) into a menu.
+- The tray menu shows what is playing, with play/pause, skip and next. Middle-click the
+  tray icon to play or pause.
+- F5, Ctrl+R and the browser's own right-click menu can no longer reload the player in
+  the middle of an episode.
+- Private feeds titled "Show (private feed for you@example.com)" are shown as "Show".
+- The podcast grid remembers its sort order; A to Z ignores a leading "The".
+- Unmuting returns to the volume you had, not a fixed one.
+
+## 0.2.0
+
+Silence trimming, loudness levelling, chapters, sleep timer, per-podcast playback
+options, listening totals, recovery when the player's page is killed.
+
+## 0.1.0
+
+The first version: library, Up next, the in-game controls, game volume management,
+lift and duck, hotkeys, OPML import and export.
