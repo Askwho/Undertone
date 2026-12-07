@@ -4,6 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import {
   api,
+  library,
   mediaUrl,
   type Analysis,
   type Book,
@@ -195,6 +196,11 @@ class Engine {
   private seekedAt = 0;
   /** The seek in flight is the player going to where a file was left, on loading it. */
   private restoring = false;
+  /**
+   * A new item is being opened but the old file is still in the player (while asking
+   * the library about the new one): nothing the old file does counts for the new one.
+   */
+  private switching = 0;
 
   // What the analyser has told us about the current episode.
   private ana = { sil: [] as number[], state: "none" as Analysis["state"], upTo: 0, exact: false, remux: false, loudness: null as number | null };
@@ -292,7 +298,9 @@ class Engine {
       this.report();
       this.armTrim();
     });
-    a.addEventListener("ended", () => this.finished());
+    a.addEventListener("ended", () => {
+      if (!this.switching) this.finished();
+    });
     a.addEventListener("error", () => {
       if (!a.src || !player.episode) return;
       const code = a.error?.code;
@@ -700,6 +708,7 @@ class Engine {
       bookOffset: d ? player.position : 0,
       swapKind: other?.kind ?? null,
       swapTitle: other?.title ?? null,
+      library: library.libraryId,
     };
   }
 
@@ -711,7 +720,7 @@ class Engine {
   save() {
     const ep = player.episode;
     // A finished episode has been reset to the start; don't write its end position back.
-    if (!ep || this.pendingSeek != null || ep.played || this.audio.ended) return;
+    if (!ep || this.switching || this.pendingSeek != null || ep.played || this.audio.ended) return;
     this.lastSave = Date.now();
     const pos = this.audio.currentTime || player.position;
     if (player.book) return this.saveBook(pos);
@@ -855,12 +864,15 @@ class Engine {
     this.finishing = false;
 
     // The analyser says which form of the file to play, and may already know its pauses.
+    // (From another PC's library this goes over the network: don't wait long for it.)
     let snap: Analysis | null = null;
+    this.switching = token;
     try {
-      snap = await api.analysis(ep.id, 0);
+      snap = await Promise.race([api.analysis(ep.id, 0), new Promise<null>((r) => setTimeout(() => r(null), 4000))]);
     } catch {
       /* play without it */
     }
+    if (this.switching === token) this.switching = 0;
     if (token !== this.loadToken) return false;
     this.repackaged = snap?.state === "done" && snap.remux;
     if (snap) this.applyAnalysis(snap);
@@ -891,8 +903,16 @@ class Engine {
     const token = ++this.loadToken;
     this.save();
     this.flushStats();
-    const d = await api.book(id).catch(() => null);
+    this.switching = token;
+    let failed: string | null = null;
+    const d = await api.book(id).catch((e) => ((failed = String(e)), null));
+    if (this.switching === token) this.switching = 0;
     if (token !== this.loadToken) return;
+    if (failed) {
+      // Most likely the PC whose library this is can't be reached.
+      notify(failed);
+      return;
+    }
     if (!d || !d.files.length || d.book.missing) {
       notify("That book's files aren't where they were. Rescan from Audiobooks.");
       return;
@@ -1038,6 +1058,92 @@ class Engine {
       .catch(() => {});
   }
 
+  // ---------- one library, several PCs ----------
+
+  /**
+   * An episode or book has moved on in the library: on another PC sharing it, or here a
+   * moment ago. If it is the one waiting in this player, paused, it moves too, so that
+   * pressing play carries on from there rather than from where this PC left it. Returns
+   * true if the book's file had to be opened afresh (which plays it, with `autoplay`).
+   */
+  private async follow(p: { kind: "podcast" | "book"; id: number; position: number; at: number }, autoplay = false): Promise<boolean> {
+    if (player.playing || this.switching) return false;
+    // Our own save or seek, echoed back: what is in the player is newer.
+    if (Date.now() - this.lastSave < 4000 || Date.now() - this.seekedAt < 4000) return false;
+    const heardAt = p.at * 1000;
+    if (p.kind === "book") {
+      const shelved = bookById(p.id);
+      if (shelved) {
+        shelved.position = p.position;
+        shelved.lastPlayedAt = p.at;
+      }
+      const d = player.book;
+      if (d?.book.id !== p.id) {
+        if (decks.book?.id === p.id) {
+          decks.book.position = p.position;
+          decks.book.lastPlayedAt = p.at;
+        }
+        return false;
+      }
+      d.book.position = p.position;
+      d.book.lastPlayedAt = p.at;
+      if (Math.abs(this.bookPosition() - p.position) < 3) return false;
+      const { idx, within } = this.locate(p.position);
+      if (idx !== player.fileIdx || player.error) {
+        await this.openBookAt(p.position, autoplay, ++this.loadToken, autoplay ? 0 : heardAt);
+        return true;
+      }
+      this.moveTo(within);
+    } else {
+      const ep = player.book ? null : player.episode;
+      if (ep?.id !== p.id) {
+        if (decks.episode?.id === p.id) {
+          decks.episode.position = p.position;
+          decks.episode.lastPlayedAt = p.at;
+        }
+        return false;
+      }
+      ep.position = p.position;
+      ep.lastPlayedAt = p.at;
+      if (Math.abs((this.pendingSeek ?? (this.audio.currentTime || player.position)) - p.position) < 3) return false;
+      this.moveTo(p.position);
+    }
+    // Pressing play goes back a little, counting from when it was last heard there.
+    this.pausedAt = heardAt;
+    this.report();
+    return false;
+  }
+
+  /** Moves within the file in the player without counting it as the listener's seek. */
+  private moveTo(at: number) {
+    player.position = at;
+    if (this.pendingSeek != null || this.audio.readyState === 0) {
+      this.pendingSeek = at;
+    } else {
+      this.restoring = true;
+      this.audio.currentTime = at;
+    }
+    this.syncChapter(false);
+  }
+
+  /**
+   * Before carrying on after a while away: has the library moved on (on another PC)
+   * since? Asks it, briefly. True if the player was reopened there and is playing.
+   */
+  private async catchUp(): Promise<boolean> {
+    const ep = player.episode;
+    if (!ep || !this.pausedAt || Date.now() - this.pausedAt < 20_000) return false;
+    const d = player.book;
+    const ask = d ? api.book(d.book.id).then((x) => x?.book ?? null) : api.episode(ep.id);
+    const fresh = await Promise.race([ask, new Promise<null>((r) => setTimeout(() => r(null), 1500))]).catch(() => null);
+    if (!fresh || fresh.lastPlayedAt == null || player.episode !== ep) return false;
+    const mine = d ? d.book.lastPlayedAt : ep.lastPlayedAt;
+    if (mine != null && fresh.lastPlayedAt <= mine + 2) return false;
+    this.lastSave = 0;
+    this.seekedAt = 0;
+    return this.follow({ kind: d ? "book" : "podcast", id: d ? d.book.id : ep.id, position: fresh.position, at: fresh.lastPlayedAt }, true);
+  }
+
   async playEpisode(id: number) {
     if (player.episode?.id === id) return this.play();
     const ep = await api.episode(id);
@@ -1079,6 +1185,8 @@ class Engine {
       this.fade.gain.cancelScheduledValues(this.ctx.currentTime);
       this.fade.gain.value = 1;
     }
+    // Another PC sharing the library may have played on since this one paused.
+    if (!player.error && this.pendingSeek == null && (await this.catchUp())) return;
     let rewound = false;
     if (player.error) {
       // Retry from where we were, with the plain file.
@@ -1397,6 +1505,13 @@ class Engine {
     await listen<number>("analysis-changed", (e) => {
       if (e.payload === player.episode?.id) this.refreshAnalysis();
     });
+    await listen<{ kind: "podcast" | "book"; id: number; position: number; at: number }>("progress-changed", (e) => {
+      this.follow(e.payload);
+    });
+    // Back in touch with the PC whose library this is: what was missed meanwhile.
+    await listen<{ connected: boolean }>("remote-status", (e) => {
+      if (e.payload.connected && player.episode) this.refreshAnalysis();
+    });
     await listen("audio-device-changed", () => {
       if (player.playing && ui.settings?.pauseOnDeviceChange) {
         this.pause();
@@ -1406,18 +1521,43 @@ class Engine {
     player.volume = ui.settings?.volume ?? 0.85;
     // If the page had to be reloaded mid-episode (its process died), carry on playing.
     const resume = await api.takeResume().catch(() => false);
-    // Pick up what was in the player last time, where it was left; and note what the
-    // other deck holds, so one press switches to it.
+    await this.restore(resume);
+    window.addEventListener("beforeunload", () => {
+      // A paused player wrote its place when it paused; the library may have moved on
+      // since (on another PC), so only a playing one writes again.
+      if (player.playing) this.save();
+      this.flushStats();
+    });
+  }
+
+  /**
+   * Picks up what was in the player last time, where it was left; and notes what the
+   * other deck holds, so one press switches to it. Also run when another PC's library
+   * answers again after it couldn't be reached at startup.
+   */
+  async restore(resume = false) {
     const last = await api.resumeState().catch(() => null);
     if (last?.episodeId != null) decks.episode = await api.episode(last.episodeId).catch(() => null);
     if (last?.bookId != null) decks.book = (await api.book(last.bookId).catch(() => null))?.book ?? null;
     if (last?.active === "book" && decks.book) await this.loadBook(decks.book.id, { autoplay: resume, rewind: true });
     else if (decks.episode && !decks.episode.played) await this.load(decks.episode, { autoplay: resume, rewind: true });
     this.report();
-    window.addEventListener("beforeunload", () => {
-      this.save();
-      this.flushStats();
-    });
+  }
+
+  /** Stops, and writes down where the player is: before the library in use changes. */
+  async settle() {
+    const ep = player.episode;
+    const wasPlaying = player.playing;
+    this.audio.pause();
+    this.flushStats();
+    // Paused, its place was written then; writing it again could undo another PC's progress.
+    if (!ep || this.switching || !wasPlaying) return;
+    const pos = this.pendingSeek ?? (this.audio.currentTime || player.position);
+    const d = player.book;
+    const f = d?.files[player.fileIdx];
+    if (d && f) {
+      if (!d.book.finished) await api.saveBookProgress(d.book.id, f.offset + pos, f.id, pos).catch(() => {});
+    } else if (!ep.played) await api.saveProgress(ep.id, pos, player.duration || null).catch(() => {});
   }
 }
 

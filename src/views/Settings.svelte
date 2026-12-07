@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { api, type AudioApp, type Hotkeys, type TrimLevel } from "../lib/api";
+  import { api, type AudioApp, type FoundPc, type Hotkeys, type Sharing, type TrimLevel } from "../lib/api";
   import { engine } from "../lib/engine.svelte";
   import { bytes, span, speedLabel } from "../lib/format";
-  import { checkForUpdate, go, notify, saveSettings, ui } from "../lib/store.svelte";
+  import { checkForUpdate, elsewhere, go, notify, saveSettings, ui } from "../lib/store.svelte";
   import { getVersion } from "@tauri-apps/api/app";
   import { listen } from "@tauri-apps/api/event";
   import { openUrl } from "@tauri-apps/plugin-opener";
@@ -68,7 +68,8 @@
     { id: "game", label: "Game and voice chat" },
     { id: "playback", label: "Playback" },
     { id: "listening", label: "Listening" },
-    { id: "library", label: "Downloads and library" },
+    { id: "pcs", label: "Other PCs" },
+    { id: "library", label: "Downloads" },
     { id: "about", label: "Undertone" },
   ];
   let here = $state("hotkeys");
@@ -156,6 +157,97 @@
     saveSettings();
   }
   const pct = (v: number, lo: number, hi: number) => `${((v - lo) / (hi - lo)) * 100}%`;
+
+  // ---------- your other PCs ----------
+
+  let sharing = $state<Sharing | null>(null);
+  let found = $state<FoundPc[] | null>(null);
+  let finding = $state(false);
+  let pairHost = $state("");
+  let pairCode = $state("");
+  let copySettings = $state(true);
+  let pairing = $state(false);
+  let pairError = $state("");
+  let codeLeft = $state(0);
+
+  const loadSharing = () => api.sharing().then((v) => (sharing = v)).catch(() => {});
+  $effect(() => {
+    loadSharing();
+    const stop = listen("sharing-changed", () => loadSharing());
+    return () => {
+      stop.then((f) => f());
+    };
+  });
+  // The pairing code counts down, and goes when it runs out (or is used).
+  $effect(() => {
+    if (!sharing?.code) return;
+    codeLeft = sharing.codeLeft ?? 0;
+    const t = window.setInterval(() => {
+      codeLeft = Math.max(0, codeLeft - 1);
+      if (codeLeft === 0) loadSharing();
+    }, 1000);
+    return () => clearInterval(t);
+  });
+
+  async function setSharing(on: boolean) {
+    set("shareLibrary", on);
+    await saveSettings(true);
+    await loadSharing();
+  }
+
+  async function newCode() {
+    sharing = await api.sharingCode();
+  }
+
+  async function forgetPc(id: string, name: string) {
+    sharing = await api.sharingForget(id);
+    notify(`${name} can no longer use this library.`);
+  }
+
+  async function findPcs() {
+    finding = true;
+    pairError = "";
+    try {
+      found = await api.findPcs();
+      if (found.length === 1 && !pairHost) pairHost = found[0].host;
+    } catch (e) {
+      pairError = String(e);
+    }
+    finding = false;
+  }
+
+  async function connect(e: Event) {
+    e.preventDefault();
+    if (!pairHost.trim() || pairCode.replace(/\D/g, "").length !== 6) {
+      pairError = "Enter the other PC's name or address, and the six-digit code it shows.";
+      return;
+    }
+    pairing = true;
+    pairError = "";
+    // Where you are is written to this PC's library before switching to the other one.
+    await engine.settle();
+    try {
+      // On success both windows reload, now using the other PC's library.
+      await api.pair(pairHost.trim(), pairCode, copySettings);
+    } catch (err) {
+      pairError = String(err);
+      pairing = false;
+    }
+  }
+
+  async function disconnect() {
+    await engine.settle();
+    await api.disconnect().catch((e) => notify(String(e)));
+  }
+
+  const ago = (secs: number | null) => {
+    if (!secs) return "not yet";
+    const d = Date.now() / 1000 - secs;
+    if (d < 120) return "just now";
+    if (d < 7200) return `${Math.round(d / 60)} minutes ago`;
+    if (d < 172800) return `${Math.round(d / 3600)} hours ago`;
+    return `${Math.round(d / 86400)} days ago`;
+  };
 </script>
 
 {#snippet toggle(key: "toasts" | "manageGameVolume" | "liftEnabled" | "duckVoiceChat" | "levelLoudness" | "keepPlaying" | "returnToBook" | "smartRewind" | "voiceClarity" | "pauseOnDeviceChange" | "autoDownloadQueue" | "startHidden" | "checkUpdates", label: string, note?: string)}
@@ -369,9 +461,96 @@
       {/if}
     </section>
 
+    <section id="set-pcs">
+      <h2>Your other PCs</h2>
+      {#if elsewhere()}
+        <div class="rows">
+          <div class="row">
+            <span class="what">
+              Using the library on {ui.library.hostName}
+              <small class:bad={!ui.library.connected}>
+                {ui.library.connected ? `Connected to ${ui.library.host}.` : (ui.library.error ?? `Can't reach ${ui.library.hostName}.`)}
+              </small>
+            </span>
+            <button class="btn" onclick={disconnect}>Use this PC's own library</button>
+          </div>
+        </div>
+        <p class="note">
+          Podcasts, audiobooks, Up next and your place in each come from {ui.library.hostName}, and stay in step with it.
+          Audiobooks and episodes stream from there; nothing is copied here. Hotkeys, game levels and the rest of these
+          settings belong to this PC.
+        </p>
+      {:else}
+        <p class="lead">Listen on another PC at home from this one's library, or use another PC's library here. Audiobooks stream; nothing is copied, and your place follows you.</p>
+        <div class="rows">
+          <label class="row">
+            <span class="what">Let your other PCs use this library<small>They need pairing first, with a code shown here.</small></span>
+            <input class="switch" type="checkbox" checked={s.shareLibrary} onchange={(e) => setSharing(e.currentTarget.checked)} />
+          </label>
+          {#if s.shareLibrary && sharing}
+            {#if sharing.error}
+              <div class="warn">{sharing.error}</div>
+            {:else}
+              <div class="row sub">
+                <span class="what">
+                  Shared as {sharing.name}
+                  <small>
+                    {sharing.addresses.length ? `Its address: ${sharing.addresses.join(" or ")}.` : ""}
+                    Other PCs find it by itself; if one can't, type the address there.
+                  </small>
+                </span>
+              </div>
+            {/if}
+            <div class="row">
+              <span class="what">
+                {#if sharing.code}
+                  <span class="code num">{sharing.code.slice(0, 3)} {sharing.code.slice(3)}</span>
+                  <small>Enter this on the other PC, in Settings under Your other PCs. It works once, for {Math.ceil(codeLeft / 60)} more {Math.ceil(codeLeft / 60) === 1 ? "minute" : "minutes"}.</small>
+                {:else}
+                  Pair a PC<small>Shows a code to type on the other PC.</small>
+                {/if}
+              </span>
+              <button class="btn" onclick={newCode}>{sharing.code ? "New code" : "Pair a PC"}</button>
+            </div>
+            {#each sharing.devices as d (d.id)}
+              <div class="row">
+                <span class="what">{d.name}<small>Paired {ago(d.pairedAt)}; last here {ago(d.lastSeen)}.</small></span>
+                <button class="btn" onclick={() => forgetPc(d.id, d.name)}>Remove</button>
+              </div>
+            {/each}
+          {/if}
+        </div>
+
+        <h3>Use another PC's library</h3>
+        <form class="pair" onsubmit={connect}>
+          <div class="found">
+            <button type="button" class="btn" disabled={finding} onclick={findPcs}>{finding ? "Looking…" : "Find PCs"}</button>
+            {#if found}
+              {#each found as f}
+                <button type="button" class="chip pick" class:on={pairHost === f.host} onclick={() => (pairHost = f.host)}>{f.name} <span class="faint">{f.host}</span></button>
+              {:else}
+                <span class="faint">None found. Is sharing on there? You can also type its name or address.</span>
+              {/each}
+            {/if}
+          </div>
+          <div class="fields">
+            <input class="field" placeholder="PC name or address" bind:value={pairHost} spellcheck="false" />
+            <input class="field code-in num" placeholder="Code" inputmode="numeric" maxlength="7" bind:value={pairCode} />
+            <button class="btn primary" disabled={pairing}>{pairing ? "Connecting…" : "Connect"}</button>
+          </div>
+          <label class="check"><input type="checkbox" bind:checked={copySettings} /> Also bring over my settings from that PC (hotkeys, speeds, game levels)</label>
+          {#if pairError}<div class="warn">{pairError}</div>{/if}
+        </form>
+        <p class="note">This PC's own library stays as it is, for when you switch back.</p>
+      {/if}
+    </section>
+
     <section id="set-library">
       <h2>Downloads and library</h2>
       <div class="rows">
+        {#if elsewhere()}
+          <p class="lead">Episodes are downloaded, and feeds checked, by {ui.library.hostName}: set that up there.</p>
+        {:else}
         {@render toggle("autoDownloadQueue", "Download the next two in Up next ahead of time")}
         <div class="row">
           <span class="what">
@@ -393,6 +572,7 @@
             {#each [0.5, 1, 2, 4, 8, 24] as n}<option value={String(n)}>{n < 1 ? "30 minutes" : n === 1 ? "hour" : `${n} hours`}</option>{/each}
           </select>
         </div>
+        {/if}
         {@render toggle("startHidden", "Start in the tray, without opening this window")}
       </div>
     </section>
@@ -711,6 +891,58 @@
   .chip button:hover {
     opacity: 1;
     background: #ffffff14;
+  }
+  .code {
+    font-size: 26px;
+    font-weight: 650;
+    letter-spacing: 0.08em;
+    color: var(--brass);
+  }
+  .bad {
+    color: var(--danger) !important;
+  }
+  .pair {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .found {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .fields {
+    display: flex;
+    gap: 8px;
+  }
+  .fields .field {
+    width: 240px;
+  }
+  .fields .code-in {
+    width: 100px;
+  }
+  .check {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    font-size: 13px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .chip.pick {
+    background: var(--surface-2);
+    color: var(--text);
+    padding: 0 11px;
+    cursor: pointer;
+  }
+  .chip.pick.on {
+    background: var(--teal-soft);
+    color: var(--teal);
+  }
+  .faint {
+    color: var(--faint);
+    font-size: 12.5px;
   }
   .small {
     height: 28px;

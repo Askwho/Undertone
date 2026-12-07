@@ -63,6 +63,12 @@ copies refuse updates signed with any other key.
 - `mp4.rs`: repackages variable-bitrate MP3s as MP4 so seeking is exact.
 - `books.rs`, `bookdb.rs`, `probe.rs`, `catalog.rs`: the audiobook scanner, shelves and
   series catalogue (`src-tauri/catalog.json`).
+- `remote.rs`: one library used from several PCs. A PC sharing its library runs a small
+  HTTP server (port 47810) and answers UDP broadcasts from PCs looking for it (47811).
+  The window reaches the library only through `lib_call`, which runs the command here
+  (`dispatch`) or sends it to the PC whose library is in use. The `media://` and
+  `thumb://` protocols are forwarded the same way, and the host's library events are
+  relayed back over server-sent events.
 - `smtc.rs`: Windows media controls.
 - `overlay.rs`: the in-game controls window.
 - `src/`: the window (`App.svelte`, `views/`), the in-game controls (`Overlay.svelte`),

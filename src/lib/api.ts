@@ -213,6 +213,8 @@ export interface Settings {
   returnToBook: boolean;
   /** Look for a new version of Undertone at launch and every few hours. */
   checkUpdates: boolean;
+  /** Let PCs paired with this one use its library over the network. */
+  shareLibrary: boolean;
 }
 
 export interface UpdateInfo {
@@ -282,6 +284,8 @@ export interface PlayerState {
   /** What switching would go to, and its title. */
   swapKind: "book" | "podcast" | null;
   swapTitle: string | null;
+  /** The library the ids belong to. */
+  library: string | null;
 }
 
 /** An episode's state before it was marked played, so that can be undone. */
@@ -324,63 +328,122 @@ export type PlayerCommand =
   /** Move to the next (1) or previous (-1) chapter. */
   | { type: "chapterBy"; value: 1 | -1 };
 
+/** What is known about the library in use: this PC's own, or another PC's on the network. */
+export interface LibraryStatus {
+  /** Changes whenever the library in use does; sent with every call (see `lib`). */
+  libraryId: string;
+  /** The PC whose library is in use, or null for this PC's own. */
+  hostName: string | null;
+  host: string | null;
+  /** That PC is answering. */
+  connected: boolean;
+  error: string | null;
+  thisPc: string;
+}
+
+/** The library this window was loaded with. Set by `initLibrary` before anything else. */
+export let library: LibraryStatus = { libraryId: "local", hostName: null, host: null, connected: true, error: null, thisPc: "" };
+
+export async function initLibrary(): Promise<LibraryStatus> {
+  library = await invoke<LibraryStatus>("remote_status");
+  return library;
+}
+
+/**
+ * A library command: run on this PC, or on the PC whose library is in use. Carries the
+ * library id, so a call made for one library is refused once another is in use.
+ */
+function lib<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  return invoke<T>("lib_call", { cmd, args, library: library.libraryId });
+}
+
+/** Pictures and files are kept apart per library, so ids from one never show another's. */
+const tag = (extra: string[] = []) => {
+  const q = [`lib=${encodeURIComponent(library.libraryId)}`, ...extra];
+  return "?" + q.join("&");
+};
 /** `repackaged` asks for the MP4 form of a finished MP3 download, which seeks exactly. */
 export const mediaUrl = (episodeId: number, repackaged = false) =>
-  convertFileSrc(String(episodeId), "media") + (repackaged ? "?fmt=mp4" : "");
-export const artUrl = (podcastId: number) => convertFileSrc(String(podcastId), "thumb");
+  convertFileSrc(String(episodeId), "media") + tag(repackaged ? ["fmt=mp4"] : []);
+/** A podcast's artwork; `attempt` asks again after a failure. */
+export const artUrl = (podcastId: number, attempt = 0) => convertFileSrc(String(podcastId), "thumb") + tag(attempt ? [`r=${attempt}`] : []);
 /** A book's cover; `big` for its own page. */
-export const coverUrl = (bookId: number, big = false) => convertFileSrc(`b${bookId}`, "thumb") + (big ? "?big" : "");
+export const coverUrl = (bookId: number, big = false) => convertFileSrc(`b${bookId}`, "thumb") + tag(big ? ["big"] : []);
+
+/** This PC sharing its library. */
+export interface Sharing {
+  on: boolean;
+  running: boolean;
+  error: string | null;
+  name: string;
+  port: number;
+  addresses: string[];
+  devices: { id: string; name: string; pairedAt: number; lastSeen: number | null }[];
+  code: string | null;
+  codeLeft: number | null;
+}
+
+/** A PC on the network that is sharing its library. */
+export interface FoundPc {
+  name: string;
+  host: string;
+  port: number;
+  version: string;
+  protocol: number;
+}
 
 export const api = {
-  listPodcasts: () => invoke<Podcast[]>("list_podcasts"),
-  getPodcast: (id: number) => invoke<Podcast | null>("get_podcast", { id }),
+  listPodcasts: () => lib<Podcast[]>("list_podcasts"),
+  getPodcast: (id: number) => lib<Podcast | null>("get_podcast", { id }),
   podcastEpisodes: (podcastId: number, unplayedOnly: boolean, oldestFirst: boolean, offset: number, limit: number) =>
-    invoke<Episode[]>("podcast_episodes", { podcastId, unplayedOnly, oldestFirst, offset, limit }),
-  latest: (offset: number, limit: number) => invoke<Episode[]>("latest_episodes", { offset, limit }),
+    lib<Episode[]>("podcast_episodes", { podcastId, unplayedOnly, oldestFirst, offset, limit }),
+  latest: (offset: number, limit: number) => lib<Episode[]>("latest_episodes", { offset, limit }),
   /** The Inbox, or what was dismissed from it. `before` is [pubDate, id] of the last episode already loaded. */
-  inbox: (dismissed: boolean, before: [number, number] | null, limit: number) => invoke<Episode[]>("inbox", { dismissed, before, limit }),
-  inboxCount: () => invoke<number>("inbox_count"),
-  setDismissed: (ids: number[], dismissed: boolean) => invoke<void>("set_dismissed", { ids, dismissed }),
+  inbox: (dismissed: boolean, before: [number, number] | null, limit: number, days: number | null = null) =>
+    lib<Episode[]>("inbox", { dismissed, before, limit, days }),
+  inboxCount: (days: number | null = null) => lib<number>("inbox_count", { days }),
+  setDismissed: (ids: number[], dismissed: boolean) => lib<void>("set_dismissed", { ids, dismissed }),
   /** Dismisses everything in the Inbox published in [from, to), optionally from one podcast. Returns the ids. */
-  dismissInbox: (from: number, to: number, podcastId: number | null = null) => invoke<number[]>("dismiss_inbox", { from, to, podcastId }),
-  inProgress: () => invoke<Episode[]>("in_progress"),
-  history: () => invoke<Episode[]>("history"),
-  episode: (id: number) => invoke<Episode | null>("get_episode", { id }),
-  search: (q: string) => invoke<{ podcasts: Podcast[]; episodes: Episode[]; books: Book[] }>("search", { q }),
-  books: () => invoke<Book[]>("list_books"),
-  book: (id: number) => invoke<BookDetail | null>("get_book", { id }),
-  scanBooks: () => invoke<void>("scan_books"),
+  dismissInbox: (from: number, to: number, podcastId: number | null = null, days: number | null = null) =>
+    lib<number[]>("dismiss_inbox", { from, to, podcastId, days }),
+  inProgress: () => lib<Episode[]>("in_progress"),
+  history: () => lib<Episode[]>("history"),
+  episode: (id: number) => lib<Episode | null>("get_episode", { id }),
+  search: (q: string) => lib<{ podcasts: Podcast[]; episodes: Episode[]; books: Book[] }>("search", { q }),
+  books: () => lib<Book[]>("list_books"),
+  book: (id: number) => lib<BookDetail | null>("get_book", { id }),
+  scanBooks: () => lib<void>("scan_books"),
   saveBookProgress: (bookId: number, position: number, fileId: number | null, offset: number) =>
-    invoke<void>("save_book_progress", { bookId, position, fileId, offset }),
-  setBookFinished: (bookId: number, finished: boolean) => invoke<void>("set_book_finished", { bookId, finished }),
-  setBookOptions: (b: Pick<Book, "id" | "speed" | "trim">) => invoke<void>("set_book_options", { bookId: b.id, speed: b.speed, trim: b.trim }),
-  setBookHidden: (bookId: number, hidden: boolean) => invoke<void>("set_book_hidden", { bookId, hidden }),
-  addBookmark: (bookId: number, position: number, note: string) => invoke<Bookmark>("add_bookmark", { bookId, position, note }),
-  deleteBookmark: (id: number) => invoke<void>("delete_bookmark", { id }),
-  nextInSeries: (bookId: number) => invoke<Book | null>("next_in_series", { bookId }),
+    lib<void>("save_book_progress", { bookId, position, fileId, offset }),
+  setBookFinished: (bookId: number, finished: boolean) => lib<void>("set_book_finished", { bookId, finished }),
+  setBookOptions: (b: Pick<Book, "id" | "speed" | "trim">) => lib<void>("set_book_options", { bookId: b.id, speed: b.speed, trim: b.trim }),
+  setBookHidden: (bookId: number, hidden: boolean) => lib<void>("set_book_hidden", { bookId, hidden }),
+  addBookmark: (bookId: number, position: number, note: string) => lib<Bookmark>("add_bookmark", { bookId, position, note }),
+  deleteBookmark: (id: number) => lib<void>("delete_bookmark", { id }),
+  nextInSeries: (bookId: number) => lib<Book | null>("next_in_series", { bookId }),
   revealBook: (bookId: number) => invoke<void>("reveal_book", { bookId }),
-  resumeState: () => invoke<ResumeState>("resume_state"),
-  queue: () => invoke<Episode[]>("get_queue"),
-  queueAdd: (episodeId: number, next: boolean) => invoke<Episode[]>("queue_add", { episodeId, next }),
-  queueRemove: (episodeId: number) => invoke<Episode[]>("queue_remove", { episodeId }),
-  queueSet: (ids: number[]) => invoke<Episode[]>("queue_set", { ids }),
+  resumeState: () => lib<ResumeState>("resume_state"),
+  queue: () => lib<Episode[]>("get_queue"),
+  queueAdd: (episodeId: number, next: boolean) => lib<Episode[]>("queue_add", { episodeId, next }),
+  queueRemove: (episodeId: number) => lib<Episode[]>("queue_remove", { episodeId }),
+  queueSet: (ids: number[]) => lib<Episode[]>("queue_set", { ids }),
   saveProgress: (episodeId: number, position: number, duration: number | null) =>
-    invoke<void>("save_progress", { episodeId, position, duration }),
-  setPlayed: (episodeId: number, played: boolean) => invoke<void>("set_played", { episodeId, played }),
-  markAllPlayed: (podcastId: number) => invoke<Unplayed[]>("mark_all_played", { podcastId }),
-  restoreUnplayed: (items: Unplayed[]) => invoke<void>("restore_unplayed", { items }),
-  subscribe: (feedUrl: string) => invoke<Podcast>("subscribe", { feedUrl }),
-  unsubscribe: (podcastId: number) => invoke<void>("unsubscribe", { podcastId }),
-  refresh: (podcastId: number | null = null) => invoke<void>("refresh", { podcastId }),
+    lib<void>("save_progress", { episodeId, position, duration }),
+  setPlayed: (episodeId: number, played: boolean) => lib<void>("set_played", { episodeId, played }),
+  markAllPlayed: (podcastId: number) => lib<Unplayed[]>("mark_all_played", { podcastId }),
+  restoreUnplayed: (items: Unplayed[]) => lib<void>("restore_unplayed", { items }),
+  subscribe: (feedUrl: string) => lib<Podcast>("subscribe", { feedUrl }),
+  unsubscribe: (podcastId: number) => lib<void>("unsubscribe", { podcastId }),
+  refresh: (podcastId: number | null = null) => lib<void>("refresh", { podcastId }),
   importOpml: (path: string) => invoke<number>("import_opml", { path }),
   exportOpml: (path: string) => invoke<void>("export_opml", { path }),
-  searchDirectory: (term: string) => invoke<DirectoryResult[]>("search_directory", { term }),
+  searchDirectory: (term: string) => lib<DirectoryResult[]>("search_directory", { term }),
   getSettings: () => invoke<SettingsView>("get_settings"),
   setSettings: (settings: Settings) => invoke<SettingsView>("set_settings", { settings }),
   suspendHotkeys: (suspend: boolean) => invoke<void>("suspend_hotkeys", { suspend }),
-  setPodcastSpeed: (podcastId: number, speed: number | null) => invoke<void>("set_podcast_speed", { podcastId, speed }),
+  setPodcastSpeed: (podcastId: number, speed: number | null) => lib<void>("set_podcast_speed", { podcastId, speed }),
   setPodcastOptions: (p: Pick<Podcast, "id" | "trim" | "skipIntro" | "skipOutro" | "autoQueue" | "skipInbox">) =>
-    invoke<void>("set_podcast_options", {
+    lib<void>("set_podcast_options", {
       podcastId: p.id,
       trim: p.trim,
       skipIntro: p.skipIntro,
@@ -388,15 +451,15 @@ export const api = {
       autoQueue: p.autoQueue,
       skipInbox: p.skipInbox,
     }),
-  analysis: (episodeId: number, from: number) => invoke<Analysis>("get_analysis", { episodeId, from }),
-  chapters: (episodeId: number) => invoke<Chapter[]>("episode_chapters", { episodeId }),
-  nextAuto: (after: number) => invoke<Episode | null>("next_auto", { after }),
-  addStats: (deltas: Record<string, number>) => invoke<void>("add_stats", { deltas }),
-  stats: () => invoke<Record<string, number>>("get_stats"),
+  analysis: (episodeId: number, from: number) => lib<Analysis>("get_analysis", { episodeId, from }),
+  chapters: (episodeId: number) => lib<Chapter[]>("episode_chapters", { episodeId }),
+  nextAuto: (after: number) => lib<Episode | null>("next_auto", { after }),
+  addStats: (deltas: Record<string, number>) => lib<void>("add_stats", { deltas }),
+  stats: () => lib<Record<string, number>>("get_stats"),
   takeResume: () => invoke<boolean>("take_resume"),
-  download: (episodeId: number) => invoke<void>("download_episode", { episodeId }),
-  deleteDownload: (episodeId: number) => invoke<void>("delete_download", { episodeId }),
-  activeDownloads: () => invoke<{ id: number; downloaded: number; total: number | null }[]>("active_downloads"),
+  download: (episodeId: number) => lib<void>("download_episode", { episodeId }),
+  deleteDownload: (episodeId: number) => lib<void>("delete_download", { episodeId }),
+  activeDownloads: () => lib<{ id: number; downloaded: number; total: number | null }[]>("active_downloads"),
   reportState: (state: PlayerState) => invoke<void>("report_state", { state }),
   playerState: () => invoke<PlayerState>("get_player_state"),
   mixState: () => invoke<MixState>("get_mix_state"),
@@ -412,4 +475,12 @@ export const api = {
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (on: boolean) => invoke<void>("set_autostart", { on }),
   cacheInfo: () => invoke<{ bytes: number; files: number; folder: string }>("cache_info"),
+  // Sharing this PC's library, and using another PC's.
+  libraryStatus: () => invoke<LibraryStatus>("remote_status"),
+  findPcs: () => invoke<FoundPc[]>("remote_find"),
+  pair: (host: string, code: string, copySettings: boolean) => invoke<LibraryStatus>("remote_pair", { host, code, copySettings }),
+  disconnect: () => invoke<LibraryStatus>("remote_disconnect"),
+  sharing: () => invoke<Sharing>("sharing_info"),
+  sharingCode: () => invoke<Sharing>("sharing_code"),
+  sharingForget: (id: string) => invoke<Sharing>("sharing_forget", { id }),
 };

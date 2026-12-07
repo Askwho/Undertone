@@ -2,9 +2,9 @@
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount, untrack } from "svelte";
-  import { api, type BookScan, type RefreshProgress, type Settings as AppSettings } from "./lib/api";
+  import { api, initLibrary, type BookScan, type LibraryStatus, type RefreshProgress, type Settings as AppSettings } from "./lib/api";
   import { engine, player } from "./lib/engine.svelte";
-  import { checkForUpdate, downloadChanged, go, goBack, reloadBooks, shownBooks, ui, watchDownloads, type View } from "./lib/store.svelte";
+  import { checkForUpdate, downloadChanged, elsewhere, go, goBack, reloadBooks, shownBooks, ui, watchDownloads, type View } from "./lib/store.svelte";
   import EpisodeSheet from "./components/EpisodeSheet.svelte";
   import Icon from "./components/Icon.svelte";
   import Menu from "./components/Menu.svelte";
@@ -54,20 +54,44 @@
 
   const syncMaximized = async () => (maximized = await win.isMaximized().catch(() => false));
 
+  /** The library couldn't be read at startup (another PC's, out of reach): try again when it answers. */
+  let missedLibrary = false;
+  /** The player has done its own restoring at startup. */
+  let engineReady = false;
+
   onMount(() => {
     const unsubs: Promise<() => void>[] = [];
     (async () => {
       const sv = await api.getSettings();
       ui.settings = sv.settings;
       ui.hotkeyErrors = sv.hotkeyErrors;
-      ui.podcasts = await api.listPodcasts();
-      ui.queue = await api.queue();
+      ui.library = await initLibrary().catch(() => ui.library);
+      try {
+        ui.podcasts = await api.listPodcasts();
+        ui.queue = await api.queue();
+      } catch {
+        // Settings, and the way back to this PC's own library, must still work.
+        missedLibrary = true;
+      }
       ui.mix = await api.mixState();
       await reloadBooks().catch(() => {});
       ready = true;
       await engine.init();
+      engineReady = true;
       watchDownloads();
     })();
+    unsubs.push(
+      listen<LibraryStatus>("remote-status", async (e) => {
+        ui.library = { ...e.payload, libraryId: ui.library.libraryId };
+        if (e.payload.connected && missedLibrary) {
+          missedLibrary = false;
+          await reloadLibrary().catch(() => (missedLibrary = true));
+          await reloadBooks().catch(() => {});
+        }
+        if (e.payload.connected && engineReady && !player.episode) await engine.restore();
+        if (e.payload.connected) watchDownloads();
+      }),
+    );
     syncMaximized();
     unsubs.push(win.onResized(syncMaximized));
     unsubs.push(listen("library-changed", () => reloadLibrary()));
@@ -84,6 +108,11 @@
       }),
     );
     unsubs.push(listen("books-changed", () => reloadBooks()));
+    unsubs.push(
+      listen("inbox-changed", () => {
+        ui.inboxTick++;
+      }),
+    );
     unsubs.push(listen<BookScan>("books-scan", (e) => (ui.bookScan = e.payload)));
     // The game level set from a hotkey or the in-game controls is remembered by the app
     // itself; keep this window's copy of the settings in step, or its next save would
@@ -129,7 +158,7 @@
     ui.settings?.inboxDays;
     if (!ready) return;
     clearTimeout(countTimer);
-    countTimer = window.setTimeout(() => api.inboxCount().then((n) => (ui.inboxCount = n)), 150);
+    countTimer = window.setTimeout(() => api.inboxCount(ui.settings?.inboxDays ?? null).then((n) => (ui.inboxCount = n)).catch(() => {}), 150);
   });
 
   // A new episode streams as it downloads: show that on its row.
@@ -284,6 +313,17 @@
     <div class="spacer"></div>
     <button class="nav" class:on={ui.view.name === "add"} onclick={() => go({ name: "add" })}><Icon name="plus" size={18} /><span>Add a podcast</span></button>
     <button class="nav" class:on={ui.view.name === "settings"} onclick={() => go({ name: "settings" })}><Icon name="settings" size={18} /><span>Settings</span>{#if ui.update}<span class="count update" title="Undertone {ui.update.version} is ready to install">Update</span>{/if}</button>
+    {#if elsewhere()}
+      <button
+        class="where"
+        class:lost={!ui.library.connected}
+        onclick={() => go({ name: "settings" })}
+        title={ui.library.connected ? `Your library is on ${ui.library.hostName}` : (ui.library.error ?? "")}
+      >
+        <i></i>
+        <span>{ui.library.connected ? `Library on ${ui.library.hostName}` : `Not connected to ${ui.library.hostName}`}</span>
+      </button>
+    {/if}
     <div class="sync">
       {#if r?.running}
         <div class="sync-text num">Checking feeds, {r.done} of {r.total}</div>
@@ -343,6 +383,34 @@
 </div>
 
 <style>
+  .where {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 10px 0;
+    padding: 6px 10px;
+    border-radius: var(--r-md);
+    font-size: 12.5px;
+    color: var(--muted);
+    text-align: left;
+  }
+  .where:hover {
+    background: var(--surface);
+    color: var(--text);
+  }
+  .where i {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background: var(--teal);
+  }
+  .where.lost {
+    color: var(--danger);
+  }
+  .where.lost i {
+    background: var(--danger);
+  }
   .shell {
     height: 100%;
     display: grid;

@@ -101,6 +101,35 @@ shows "Update". One click installs it, and Undertone never updates without askin
 - **One key between your book and your podcast.** `B` (or `Ctrl+Alt+B` anywhere) switches
   between them, and each waits where you left it.
 
+## One library, more than one PC
+
+Undertone on a second PC at home, such as a laptop, can use your main PC's library over
+your home network. Audiobooks and episodes stream from the main PC, so nothing is copied.
+Up next, the Inbox, your subscriptions and your place in every book and episode are shared,
+so you can stop on one PC and carry on from the same spot on the other.
+
+1. On the PC with your library, open *Settings*, go to *Your other PCs*, turn on **Let your
+   other PCs use this library**, and press **Pair a PC**. A six-digit code appears.
+2. On the other PC, open the same section, press **Find PCs** (or type the first PC's name
+   or address), enter the code and press **Connect**. Tick the box to bring over your
+   hotkeys, speeds and game levels as well.
+
+Each PC keeps its own hotkeys, game levels and other settings. **Use this PC's own
+library** switches back; the second PC's own library is left as it was. The main PC needs
+to be on, with Undertone running, for the other one to play.
+
+If the other PC can't find or reach it, check these on the PC with the library:
+
+- When Windows asks whether to let Undertone through the firewall, allow it on private
+  networks. If your home network is set to *Public*, set it to *Private* in Windows
+  Settings (*Network & internet*, then your connection), or allow Undertone for public
+  networks as well.
+- A VPN can block your home network. Most have a setting to allow LAN connections.
+- Undertone shares on TCP port 47810, and other PCs find it on UDP port 47811.
+
+Only PCs on the same network, paired with a code, can use the library. The connection is
+not encrypted, so use this on a home network you trust.
+
 ## Keyboard
 
 Press `?` in the window or in the in-game controls to see all of these.
@@ -155,11 +184,13 @@ and attach `undertone.log` from `%LOCALAPPDATA%\com.undertone.player\` if you ca
 
 No account, no tracking, no analytics. Undertone connects only to the podcast feeds you
 follow, Apple's podcast directory when you search for a podcast, and GitHub to check for
-updates (which you can turn off in *Settings*). Everything else stays on your PC.
+updates (which you can turn off in *Settings*). Everything else stays on your PC, unless you
+share your library with your other PCs at home (it is off unless you turn it on).
 
 ## Where things are kept
 
-- Library and settings: `%APPDATA%\com.undertone.player\`
+- Library and settings: `%APPDATA%\com.undertone.player\` (with `devices.json`, the PCs
+  paired with this one, and `remote.json`, the PC whose library this one uses)
 - Downloaded episodes, artwork and the log: `%LOCALAPPDATA%\com.undertone.player\`
 - Your audiobooks stay where they are. Undertone only ever deletes files in its own
   download folder.

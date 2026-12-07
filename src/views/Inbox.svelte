@@ -43,7 +43,7 @@
     const last = reset ? null : items.at(-1);
     // A refresh brings back as much as was showing, so the page doesn't jump under you.
     const limit = reset ? Math.max(PAGE, items.length) : PAGE;
-    const next = await api.inbox(showDismissed, last ? [last.pubDate, last.id] : null, limit);
+    const next = await api.inbox(showDismissed, last ? [last.pubDate, last.id] : null, limit, ui.settings?.inboxDays ?? null);
     if (mine !== token) return;
     items = reset ? next : [...items, ...next];
     done = next.length < limit;

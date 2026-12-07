@@ -111,6 +111,8 @@ pub struct Settings {
     pub return_to_book: bool,
     /// Look for a new version of Undertone at launch and every few hours.
     pub check_updates: bool,
+    /// Let PCs paired with this one use its library over the network (remote.rs).
+    pub share_library: bool,
 }
 
 impl Default for Settings {
@@ -157,6 +159,7 @@ impl Default for Settings {
             book_folders: None,
             return_to_book: true,
             check_updates: true,
+            share_library: false,
         }
     }
 }

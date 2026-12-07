@@ -2,7 +2,7 @@
 
 import { api, type Book } from "./api";
 import { decks, engine, player } from "./engine.svelte";
-import { bookById, go, notify, ui, type MenuEntry } from "./store.svelte";
+import { bookById, elsewhere, go, notify, ui, type MenuEntry } from "./store.svelte";
 
 const isCurrent = (b: Book) => player.book?.book.id === b.id;
 
@@ -96,7 +96,8 @@ export function bookMenu(b: Book, opts: { onPage?: boolean } = {}): MenuEntry[] 
       : { label: "Mark as finished", icon: "check", run: () => setFinished(b, true) },
   );
   if (b.series && !opts.onPage) items.push({ label: `Go to ${b.series}`, icon: "grid", run: () => go({ name: "shelf", series: b.series! }) });
-  items.push({ label: "Show its files", icon: "folder", run: () => api.revealBook(b.id).catch((e) => notify(String(e))) });
+  // Its files are on another PC when that PC's library is in use.
+  if (!elsewhere()) items.push({ label: "Show its files", icon: "folder", run: () => api.revealBook(b.id).catch((e) => notify(String(e))) });
   items.push("sep");
   items.push(
     b.hidden

@@ -3,7 +3,7 @@
   import { dismiss, episodeMenu, isDownloaded, isQueued, playOrPause, putBack, queueAdd, setPlayed, toggleDownload, unqueue } from "../lib/actions";
   import { player } from "../lib/engine.svelte";
   import { pubDate, remaining, span } from "../lib/format";
-  import { openMenu, ui } from "../lib/store.svelte";
+  import { elsewhere, openMenu, ui } from "../lib/store.svelte";
   import Artwork from "./Artwork.svelte";
   import Icon from "./Icon.svelte";
 
@@ -88,7 +88,11 @@
       {/if}
       {#if ep.played}<span class="tag">Played</span>{/if}
       {#if downloaded}
-        <span class="tag dl" title="Downloaded: plays without a connection">Offline</span>
+        {#if elsewhere()}
+          <span class="tag dl" title="Downloaded on {ui.library.hostName}">On {ui.library.hostName}</span>
+        {:else}
+          <span class="tag dl" title="Downloaded: plays without a connection">Offline</span>
+        {/if}
       {:else if arriving != null}
         <span class="tag dl arriving num">{arriving >= 0 ? `Downloading ${Math.round(arriving * 100)}%` : "Downloading"}</span>
       {/if}

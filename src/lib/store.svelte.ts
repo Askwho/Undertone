@@ -1,4 +1,4 @@
-import { api, type Book, type BookScan, type Episode, type MixState, type Podcast, type RefreshProgress, type Settings, type UpdateInfo } from "./api";
+import { api, library, type Book, type BookScan, type Episode, type LibraryStatus, type MixState, type Podcast, type RefreshProgress, type Settings, type UpdateInfo } from "./api";
 
 export type View =
   | { name: "home" }
@@ -58,7 +58,12 @@ export const ui = $state({
   update: null as UpdateInfo | null,
   /** The update being downloaded: bytes so far, and the size when known. */
   updating: null as { got: number; total: number | null } | null,
+  /** The library in use: this PC's own, or another PC's on the network. */
+  library: library as LibraryStatus,
 });
+
+/** Using another PC's library (so its folders, downloads and feeds are that PC's business). */
+export const elsewhere = () => ui.library.hostName != null;
 
 /** Looks for a newer Undertone. Quiet unless asked: a failed check by itself says nothing. */
 export async function checkForUpdate(asked = false): Promise<UpdateInfo | null> {
@@ -186,6 +191,6 @@ export function downloadChanged(p: { id: number; downloaded: boolean; error?: st
   delete ui.progress[p.id];
   if (wanted.delete(p.id)) {
     if (p.error) notify(`That download didn't finish: ${p.error}.`);
-    else if (p.downloaded) notify("Downloaded and ready to play offline.");
+    else if (p.downloaded) notify(elsewhere() ? `Downloaded on ${ui.library.hostName}.` : "Downloaded and ready to play offline.");
   }
 }

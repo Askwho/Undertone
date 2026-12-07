@@ -48,7 +48,7 @@
   {/if}
   {#if podcastId != null && !failed}
     <img
-      src={artUrl(podcastId) + (attempt ? `?r=${attempt}` : "")}
+      src={artUrl(podcastId, attempt)}
       alt=""
       loading={eager ? "eager" : "lazy"}
       decoding="async"

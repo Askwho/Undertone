@@ -1,7 +1,7 @@
 <script lang="ts">
   import { emitTo, listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
-  import { api, type MixState, type PlayerCommand, type PlayerState, type Settings } from "./lib/api";
+  import { api, initLibrary, type MixState, type PlayerCommand, type PlayerState, type Settings } from "./lib/api";
   import { clock, span, speedLabel } from "./lib/format";
   import Artwork from "./components/Artwork.svelte";
   import BookCover from "./components/BookCover.svelte";
@@ -67,10 +67,14 @@
   });
 
   onMount(() => {
-    api.playerState().then((s) => {
-      p = s;
-      receivedAt = performance.now();
-    });
+    // Covers are asked for by library, so know which one is in use before showing any.
+    initLibrary()
+      .catch(() => {})
+      .then(() => api.playerState())
+      .then((s) => {
+        p = s;
+        receivedAt = performance.now();
+      });
     api.mixState().then((m) => (mix = m));
     api.getSettings().then((v) => (settings = v.settings));
     const un = [

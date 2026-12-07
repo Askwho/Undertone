@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.0 (7 December 2026)
+
+### One library, more than one PC
+
+- **Use your main PC's library from another PC at home.** Turn on *Let your other PCs use
+  this library* in *Settings* under *Your other PCs*, then pair the second PC with the code
+  it shows. Audiobooks and episodes stream from the main PC; nothing is copied.
+- **Your place follows you.** Up next, the Inbox, subscriptions and where you are in every
+  book and episode are kept on the main PC. Stop on one PC and press play on the other to
+  carry on from the same spot.
+- **Bring your settings across** when pairing: hotkeys, speeds and game levels. Each PC
+  keeps its own settings after that.
+- **Switch back at any time** with *Use this PC's own library*. The second PC's own library
+  is kept as it was.
+
+### Fixes
+
+- Subscribing again to a podcast you already follow can no longer remove it if its feed
+  fails to load at that moment.
+
 ## 0.6.0 (6 December 2026)
 
 The first version for sharing.

@@ -11,6 +11,7 @@ mod mix;
 mod mp4;
 mod overlay;
 mod probe;
+mod remote;
 mod settings;
 mod smtc;
 mod update;
@@ -78,6 +79,8 @@ pub struct PlayerState {
     /// What switching would go to: "book" or "podcast", and its title.
     pub swap_kind: Option<String>,
     pub swap_title: Option<String>,
+    /// The library the player's ids belong to (see remote.rs).
+    pub library: Option<String>,
 }
 
 /// Which of the two things you listen to is in the player, and where each was left:
@@ -116,6 +119,10 @@ pub struct App {
     /// The audiobook folders are being read; and whether to read them again after.
     scanning: AtomicBool,
     scan_again: AtomicBool,
+    /// Another PC's library this one uses, if any.
+    remote: remote::Remote,
+    /// This PC's library, shared with other PCs.
+    host: remote::Host,
 }
 
 /// The main window's position and size (physical pixels) when it isn't maximised.
@@ -304,17 +311,33 @@ fn update_tray(app: &AppHandle, state: &PlayerState) {
 /// Writes down where the player is, from what it last reported (at most a second
 /// ago), and makes sure it is on the disk. Called when quitting and when Windows is
 /// shutting down or signing out: the player's own page may already be gone by then.
+///
+/// Only while playing: a paused player saved its place when it paused, and the same
+/// book may have moved on since on another PC sharing the library.
 fn save_place(app: &AppHandle) {
     let st = app.state::<Arc<App>>();
     let p = st.player.lock().unwrap().clone();
-    if p.error.is_none() {
+    let ours = p.library.as_deref().is_none_or(|l| l == st.remote.library_id());
+    if p.error.is_none() && p.playing && ours {
+        let remote = remote::using_other(app);
         if let Some(id) = p.book_id {
             if p.book_position > 0.0 {
-                let _ = st.db.save_book_progress(id, p.book_position, p.book_file, p.book_offset);
+                if remote {
+                    let args = json!({"bookId": id, "position": p.book_position, "fileId": p.book_file, "offset": p.book_offset});
+                    remote::library_blocking(app, "save_book_progress", args, 2);
+                } else {
+                    let _ = st.db.save_book_progress(id, p.book_position, p.book_file, p.book_offset);
+                }
             }
         } else if let Some(id) = p.episode_id {
             if p.position > 0.0 {
-                let _ = st.db.save_progress(id, p.position, (p.duration > 0.0).then_some(p.duration));
+                let duration = (p.duration > 0.0).then_some(p.duration);
+                if remote {
+                    let args = json!({"episodeId": id, "position": p.position, "duration": duration});
+                    remote::library_blocking(app, "save_progress", args, 2);
+                } else {
+                    let _ = st.db.save_progress(id, p.position, duration);
+                }
             }
         }
     }
@@ -469,12 +492,26 @@ fn spawn_refresh(app: &AppHandle, only: Option<Vec<i64>>) {
     });
 }
 
+/// Checks the feeds, of whichever library is in use (the tray's "Check for new episodes").
+fn refresh_library(app: &AppHandle) {
+    let a = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = remote::library(&a, "refresh", json!({ "podcastId": null })).await;
+    });
+}
+
 fn prefetch(app: &AppHandle) {
+    if remote::using_other(app) {
+        // The PC whose library this is keeps its own downloads.
+        return;
+    }
     let st = app.state::<Arc<App>>();
     let s = st.settings();
     let current = st.player.lock().unwrap().episode_id;
     let queue = st.db.queue_ids().unwrap_or_default();
     let mut protect: Vec<i64> = current.into_iter().collect();
+    // What the PCs using this library are playing stays too.
+    protect.extend(st.host.playing_elsewhere());
     protect.extend(queue.iter().take(5));
     *st.media.protect.lock().unwrap() = protect;
     if s.auto_download_queue {
@@ -484,11 +521,20 @@ fn prefetch(app: &AppHandle) {
     }
 }
 
+/// Reads an OPML file on this PC and adds its podcasts to the library in use.
 async fn import_file(app: &AppHandle, path: &str) -> R<usize> {
-    let st = app.state::<Arc<App>>().inner().clone();
     let xml = tokio::fs::read(path).await.map_err(|e| format!("couldn't read {path}: {e}"))?;
+    if xml.len() > 20_000_000 {
+        return Err("That file is too big to be a list of podcasts.".into());
+    }
     let xml = String::from_utf8_lossy(&xml).to_string();
-    let feeds = feeds::parse_opml(&xml).map_err(err)?;
+    let n = remote::library(app, "import_opml_text", json!({ "xml": xml })).await?;
+    serde_json::from_value(n).map_err(err)
+}
+
+async fn import_xml(app: &AppHandle, xml: &str) -> R<usize> {
+    let st = app.state::<Arc<App>>().inner().clone();
+    let feeds = feeds::parse_opml(xml).map_err(err)?;
     let mut added = Vec::new();
     for (title, url) in feeds {
         if let Ok((id, true)) = st.db.add_podcast(&url, &title) {
@@ -541,13 +587,14 @@ async fn latest_episodes(s: State<'_, Arc<App>>, offset: i64, limit: i64) -> R<V
 
 /// The Inbox (or, with `dismissed`, what has been dismissed from it), a page at a time.
 #[tauri::command]
-async fn inbox(s: State<'_, Arc<App>>, dismissed: bool, before: Option<(i64, i64)>, limit: i64) -> R<Vec<Episode>> {
-    s.db.inbox(s.settings().inbox_days, dismissed, before, limit).map_err(err)
+/// `days` is how far back the window asking is set to reach (another PC's may differ).
+async fn inbox(s: State<'_, Arc<App>>, dismissed: bool, before: Option<(i64, i64)>, limit: i64, days: Option<i64>) -> R<Vec<Episode>> {
+    s.db.inbox(days.unwrap_or(s.settings().inbox_days), dismissed, before, limit).map_err(err)
 }
 
 #[tauri::command]
-async fn inbox_count(s: State<'_, Arc<App>>) -> R<i64> {
-    s.db.inbox_count(s.settings().inbox_days).map_err(err)
+async fn inbox_count(s: State<'_, Arc<App>>, days: Option<i64>) -> R<i64> {
+    s.db.inbox_count(days.unwrap_or(s.settings().inbox_days)).map_err(err)
 }
 
 /// Dismisses episodes from the Inbox, or puts them back.
@@ -559,8 +606,8 @@ async fn set_dismissed(s: State<'_, Arc<App>>, ids: Vec<i64>, dismissed: bool) -
 /// Dismisses everything in the Inbox published in [from, to), optionally from one
 /// podcast only. Returns the episodes it dismissed, so that can be undone.
 #[tauri::command]
-async fn dismiss_inbox(s: State<'_, Arc<App>>, from: i64, to: i64, podcast_id: Option<i64>) -> R<Vec<i64>> {
-    s.db.dismiss_inbox(s.settings().inbox_days, from, to, podcast_id).map_err(err)
+async fn dismiss_inbox(s: State<'_, Arc<App>>, from: i64, to: i64, podcast_id: Option<i64>, days: Option<i64>) -> R<Vec<i64>> {
+    s.db.dismiss_inbox(days.unwrap_or(s.settings().inbox_days), from, to, podcast_id).map_err(err)
 }
 
 #[tauri::command]
@@ -845,7 +892,11 @@ async fn subscribe(app: AppHandle, s: State<'_, Arc<App>>, feed_url: String) -> 
     if !url.starts_with("http") {
         return Err("Enter a feed address starting with http:// or https://".into());
     }
-    let (id, _new) = s.db.add_podcast(&url, "").map_err(err)?;
+    let (id, new) = s.db.add_podcast(&url, "").map_err(err)?;
+    if !new {
+        // Already subscribed: never undo that, whatever the feed does now.
+        return s.db.podcast(id).map_err(err)?.ok_or_else(|| "subscription vanished".into());
+    }
     if let Err(e) = feeds::refresh_one(&s.http, &s.db, id, &url, None, None).await {
         let _ = s.db.remove_podcast(id);
         return Err(format!("Couldn't subscribe: {e:#}"));
@@ -874,10 +925,12 @@ async fn import_opml(app: AppHandle, path: String) -> R<usize> {
     import_file(&app, &path).await
 }
 
+/// Writes the library's subscriptions to a file on this PC.
 #[tauri::command]
-async fn export_opml(s: State<'_, Arc<App>>, path: String) -> R<()> {
-    let feeds = s.db.all_feeds().map_err(err)?;
-    std::fs::write(&path, feeds::build_opml(&feeds)).map_err(err)
+async fn export_opml(app: AppHandle, path: String) -> R<()> {
+    let xml = remote::library(&app, "export_opml_text", serde_json::Value::Null).await?;
+    let xml: String = serde_json::from_value(xml).map_err(err)?;
+    std::fs::write(&path, xml).map_err(err)
 }
 
 #[tauri::command]
@@ -913,10 +966,20 @@ async fn get_settings(s: State<'_, Arc<App>>) -> R<SettingsView> {
 
 #[tauri::command]
 async fn set_settings(app: AppHandle, s: State<'_, Arc<App>>, settings: Settings) -> R<SettingsView> {
+    apply_settings(&app, settings).await;
+    Ok(SettingsView { settings: s.settings(), hotkey_errors: s.hotkey_errors.lock().unwrap().clone() })
+}
+
+/// Saves new settings and puts them into effect.
+async fn apply_settings(app: &AppHandle, settings: Settings) {
+    let s = app.state::<Arc<App>>();
     let old = s.settings();
     s.update_settings(|cur| *cur = settings.clone());
-    if old.book_folders != settings.book_folders {
-        spawn_book_scan(&app);
+    if old.book_folders != settings.book_folders && !remote::using_other(app) {
+        spawn_book_scan(app);
+    }
+    if old.share_library != settings.share_library {
+        remote::apply_sharing(app);
     }
     s.mix.send(mix::Cmd::Config(mix_config(&settings)));
     *s.media.cache_limit.lock().unwrap() = (settings.cache_limit_gb.max(0.25) * 1_073_741_824.0) as u64;
@@ -934,7 +997,6 @@ async fn set_settings(app: AppHandle, s: State<'_, Arc<App>>, settings: Settings
         let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
     }
     let _ = app.emit("settings-changed", s.settings());
-    Ok(SettingsView { settings: s.settings(), hotkey_errors: s.hotkey_errors.lock().unwrap().clone() })
 }
 
 #[tauri::command]
@@ -1075,6 +1137,11 @@ async fn active_downloads(s: State<'_, Arc<App>>) -> R<Vec<DlProgress>> {
 
 #[tauri::command]
 async fn report_state(app: AppHandle, s: State<'_, Arc<App>>, state: PlayerState) -> R<()> {
+    // From a window still showing the library that was in use before a switch.
+    let library = s.remote.library_id();
+    if state.library.as_deref().is_some_and(|l| l != library) {
+        return Ok(());
+    }
     let prev = {
         let mut p = s.player.lock().unwrap();
         let prev = p.clone();
@@ -1113,15 +1180,19 @@ async fn report_state(app: AppHandle, s: State<'_, Arc<App>>, state: PlayerState
     {
         update_tray(&app, &state);
     }
-    // Remember what is in the player, and what the other deck holds, for next time.
-    if prev.episode_id != state.episode_id || prev.book_id != state.book_id {
+    // Remember what is in the player, and what the other deck holds, for next time: in
+    // the library, so another PC sharing it picks up what was last played here. Noted
+    // again when playing starts, since another PC may have played something else since.
+    let switched = prev.episode_id != state.episode_id || prev.book_id != state.book_id;
+    let started = state.playing && !prev.playing;
+    if switched || started {
         if let Some(id) = state.episode_id {
-            s.db.set_state("deck.episode", Some(&id.to_string()));
-            s.db.set_state("deck.active", Some("podcast"));
+            remote::set_deck(&app, library, "podcast", id);
         } else if let Some(id) = state.book_id {
-            s.db.set_state("deck.book", Some(&id.to_string()));
-            s.db.set_state("deck.active", Some("book"));
+            remote::set_deck(&app, library, "book", id);
         }
+    }
+    if switched {
         prefetch(&app);
     }
     Ok(())
@@ -1374,7 +1445,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = app.emit_to("main", "navigate", "settings");
                 show_main(app);
             }
-            "refresh" => spawn_refresh(app, None),
+            "refresh" => refresh_library(app),
             "quit" => quit(app),
             _ => {}
         })
@@ -1397,6 +1468,7 @@ pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     let import_arg = args.iter().position(|a| a == "--import").and_then(|i| args.get(i + 1).cloned());
     let hidden_arg = args.iter().any(|a| a == "--hidden");
+    let scan_arg = args.iter().any(|a| a == "--scan-books");
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -1425,7 +1497,10 @@ pub fn run() {
             } else if flag("--swap") {
                 command_main(app, json!({"type": "swap"}));
             } else if flag("--scan-books") {
-                spawn_book_scan(app);
+                let a = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = remote::library(&a, "scan_books", serde_json::Value::Null).await;
+                });
             } else if let Some(id) = argv
                 .iter()
                 .position(|a| a == "--play-book")
@@ -1496,10 +1571,21 @@ pub fn run() {
                 return;
             }
             let path = req.uri().path().trim_start_matches('/').to_string();
+            let query = req.uri().query().map(String::from);
             let repackaged = req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "fmt=mp4"));
             let range = req.headers().get("range").and_then(|v| v.to_str().ok()).map(String::from);
             tauri::async_runtime::spawn(async move {
-                let media = app.state::<Arc<App>>().media.clone();
+                let st = app.state::<Arc<App>>().inner().clone();
+                if !remote::same_library(&st, query.as_deref()) {
+                    responder.respond(remote::gone());
+                    return;
+                }
+                if st.remote.link().is_some() {
+                    // Played from the PC whose library this is.
+                    responder.respond(st.remote.fetch("media", &path, query.as_deref(), range.as_deref()).await);
+                    return;
+                }
+                let media = st.media.clone();
                 let resp = match path.parse::<i64>() {
                     Ok(id) => media.serve(id, range.as_deref(), repackaged).await,
                     Err(_) => http::Response::builder().status(404).body(Vec::new()).unwrap(),
@@ -1510,9 +1596,19 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("thumb", |ctx, req, responder| {
             let app = ctx.app_handle().clone();
             let path = req.uri().path().trim_start_matches('/').to_string();
+            let query = req.uri().query().map(String::from);
             let big = req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "big"));
             tauri::async_runtime::spawn(async move {
-                let media = app.state::<Arc<App>>().media.clone();
+                let st = app.state::<Arc<App>>().inner().clone();
+                if !remote::same_library(&st, query.as_deref()) {
+                    responder.respond(remote::gone());
+                    return;
+                }
+                if st.remote.link().is_some() {
+                    responder.respond(st.remote.fetch("thumb", &path, query.as_deref(), None).await);
+                    return;
+                }
+                let media = st.media.clone();
                 // thumb://12 is a podcast's artwork, thumb://b12 a book's cover.
                 let resp = match (path.strip_prefix('b').map(str::parse::<i64>), path.parse::<i64>()) {
                     (Some(Ok(id)), _) => media.book_thumb(id, big).await,
@@ -1588,6 +1684,11 @@ pub fn run() {
                 },
             );
             let start_hidden = settings.start_hidden || hidden_arg;
+            let remote = remote::Remote::load(&config_dir);
+            let host = remote::Host::load(&config_dir);
+            if let Some(l) = remote.link() {
+                log::info!("using the library on {} ({}:{})", l.name, l.host, l.port);
+            }
             app.manage(overlay::Overlay::new());
             app.manage(Arc::new(App {
                 db: db.clone(),
@@ -1609,7 +1710,15 @@ pub fn run() {
                 maximize_on_show: AtomicBool::new(false),
                 scanning: AtomicBool::new(false),
                 scan_again: AtomicBool::new(false),
+                remote,
+                host,
             }));
+            remote::watch_events(&handle);
+            remote::apply_sharing(&handle);
+            let using_other = remote::using_other(&handle);
+            if using_other {
+                remote::start_events(&handle);
+            }
 
             build_windows(&handle)?;
             for label in ["main", "overlay"] {
@@ -1623,7 +1732,14 @@ pub fn run() {
             register_hotkeys(&handle);
             #[cfg(windows)]
             session_end::watch(&handle);
-            spawn_book_scan(&handle);
+            if !using_other {
+                spawn_book_scan(&handle);
+            } else if scan_arg {
+                let a = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = remote::library(&a, "scan_books", serde_json::Value::Null).await;
+                });
+            }
 
             // A test copy running beside the real one must not take the media keys
             // from it: UNDERTONE_NO_MEDIA_KEYS=1 leaves them alone.
@@ -1656,6 +1772,11 @@ pub fn run() {
                 let mut first = true;
                 loop {
                     let st = a.state::<Arc<App>>().inner().clone();
+                    // Another PC's library is kept up to date by that PC.
+                    if remote::using_other(&a) {
+                        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+                        continue;
+                    }
                     if st.db.podcast_count().unwrap_or(0) > 0 {
                         spawn_refresh(&a, None);
                     }
@@ -1755,6 +1876,14 @@ pub fn run() {
             next_in_series,
             reveal_book,
             resume_state,
+            remote::lib_call,
+            remote::remote_status,
+            remote::remote_find,
+            remote::remote_pair,
+            remote::remote_disconnect,
+            remote::sharing_info,
+            remote::sharing_code,
+            remote::sharing_forget,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Undertone")
