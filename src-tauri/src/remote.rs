@@ -151,12 +151,24 @@ struct Pending {
     at: i64,
 }
 
-/// Saves of your place that are worth keeping until the host can take them.
+/// Saves of your place (and of finishing something) that are worth keeping until the
+/// host can take them.
 fn place_key(cmd: &str, args: &Value) -> Option<String> {
     match cmd {
         "save_progress" => Some(format!("e{}", args.get("episodeId")?)),
         "save_book_progress" => Some(format!("b{}", args.get("bookId")?)),
+        "set_played" => Some(format!("pe{}", args.get("episodeId")?)),
+        "set_book_finished" => Some(format!("fb{}", args.get("bookId")?)),
         _ => None,
+    }
+}
+
+/// The episode or book a held save is about: how to ask the host about it, and its id.
+fn held_item(cmd: &str, args: &Value) -> (&'static str, Value) {
+    if matches!(cmd, "save_book_progress" | "set_book_finished") {
+        ("get_book", args.get("bookId").cloned().unwrap_or(Value::Null))
+    } else {
+        ("get_episode", args.get("episodeId").cloned().unwrap_or(Value::Null))
     }
 }
 
@@ -236,21 +248,32 @@ impl Remote {
     /// Sends the places saved while the host was out of reach, unless the host has had
     /// that episode or book played on since (on itself, or another PC).
     async fn replay(&self, app: &AppHandle) {
-        let waiting: Vec<(String, Pending)> = self.pending.lock().unwrap().drain().collect();
+        let mut waiting: Vec<(String, Pending)> = self.pending.lock().unwrap().drain().collect();
         if waiting.is_empty() {
             return;
         }
+        // In the order they were made; each item is compared with the host as it was
+        // before any of them, since sending one moves the host's "last played".
+        waiting.sort_by_key(|(_, p)| p.at);
+        let mut theirs_before: std::collections::HashMap<String, Option<i64>> = Default::default();
         for (key, p) in waiting {
-            let (ask, id_key) = if p.cmd == "save_book_progress" { ("get_book", "bookId") } else { ("get_episode", "episodeId") };
-            let id = p.args.get(id_key).cloned().unwrap_or(Value::Null);
-            let current = match self.call(app, ask, &json!({ "id": id })).await {
-                Ok(v) => v,
-                Err(_) => {
-                    self.pending.lock().unwrap().entry(key).or_insert(p);
-                    continue;
+            let (ask, id) = held_item(&p.cmd, &p.args);
+            let item = format!("{ask}{id}");
+            let theirs = match theirs_before.get(&item) {
+                Some(t) => *t,
+                None => {
+                    let current = match self.call(app, ask, &json!({ "id": id })).await {
+                        Ok(v) => v,
+                        Err(_) => {
+                            self.pending.lock().unwrap().entry(key).or_insert(p);
+                            continue;
+                        }
+                    };
+                    let t = current.pointer("/book/lastPlayedAt").or_else(|| current.get("lastPlayedAt")).and_then(Value::as_i64);
+                    theirs_before.insert(item, t);
+                    t
                 }
             };
-            let theirs = current.pointer("/book/lastPlayedAt").or_else(|| current.get("lastPlayedAt")).and_then(Value::as_i64);
             if theirs.is_some_and(|t| t >= p.at) {
                 log::info!("not sending an old place for {key}: it has been played on since");
                 continue;
@@ -300,8 +323,34 @@ impl Remote {
         }
     }
 
+    /// Whether the host is known to be out of reach right now (not merely not yet tried).
+    pub fn offline(&self) -> bool {
+        let s = self.status.lock().unwrap();
+        !s.connected && s.error.is_some()
+    }
+
+    /// Holds a save of your place to send when the host answers again.
+    pub fn hold(&self, cmd: &str, args: &Value) {
+        if let Some(key) = place_key(cmd, args) {
+            let p = Pending { library: self.library_id(), cmd: cmd.to_string(), args: args.clone(), at: now_secs() };
+            self.pending.lock().unwrap().insert(key, p);
+            self.keep_pending();
+        }
+    }
+
+    /// A request to the host for a file or a picture (`kind` is media or thumb).
+    pub fn request(&self, kind: &str, path: &str, query: Option<&str>) -> Option<reqwest::RequestBuilder> {
+        let link = self.link()?;
+        let mut url = format!("{}/{kind}/{path}", link.base());
+        if let Some(q) = query.filter(|q| !q.is_empty()) {
+            url.push('?');
+            url.push_str(q);
+        }
+        Some(self.http.get(url).bearer_auth(&link.token).header(PROTOCOL_HEADER, PROTOCOL).timeout(Duration::from_secs(90)))
+    }
+
     /// Sends one library command to the host.
-    async fn call(&self, app: &AppHandle, cmd: &str, args: &Value) -> R<Value> {
+    pub async fn call(&self, app: &AppHandle, cmd: &str, args: &Value) -> R<Value> {
         let Some(link) = self.link() else { return Err("not using another PC's library".into()) };
         // A feed being added, or the directory searched, can take a while.
         let wait = if matches!(cmd, "subscribe" | "search_directory" | "import_opml_text") { 90 } else { 30 };
@@ -400,7 +449,20 @@ pub fn gone() -> http::Response<Vec<u8>> {
 pub async fn library(app: &AppHandle, cmd: &str, args: Value) -> R<Value> {
     let st = app.state::<Arc<App>>().inner().clone();
     if st.remote.link().is_some() {
-        return st.remote.call(app, cmd, &args).await;
+        // Known to be out of reach: what is kept on this PC answers, without waiting.
+        if st.remote.offline() {
+            if let Some(answer) = st.kept.offline(app, &st, cmd, &args) {
+                return answer;
+            }
+        }
+        return match st.remote.call(app, cmd, &args).await {
+            Ok(v) => {
+                st.kept.observe(app, &st, cmd, &args, &v);
+                Ok(v)
+            }
+            Err(e) if st.remote.offline() => st.kept.offline(app, &st, cmd, &args).unwrap_or(Err(e)),
+            Err(e) => Err(e),
+        };
     }
     dispatch(app, cmd, &args).await
 }

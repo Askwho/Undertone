@@ -2,7 +2,7 @@
   import { api, type AudioApp, type FoundPc, type Hotkeys, type Sharing, type TrimLevel } from "../lib/api";
   import { engine } from "../lib/engine.svelte";
   import { bytes, span, speedLabel } from "../lib/format";
-  import { checkForUpdate, elsewhere, go, notify, saveSettings, ui } from "../lib/store.svelte";
+  import { checkForUpdate, elsewhere, go, loadKept, notify, saveSettings, ui } from "../lib/store.svelte";
   import { getVersion } from "@tauri-apps/api/app";
   import { listen } from "@tauri-apps/api/event";
   import { openUrl } from "@tauri-apps/plugin-opener";
@@ -240,6 +240,13 @@
     await api.disconnect().catch((e) => notify(String(e)));
   }
 
+  async function removeKept() {
+    const n = ui.kept.episodes.length + ui.kept.books.length;
+    await api.unkeepAll().catch((e) => notify(String(e)));
+    await loadKept();
+    notify(`Removed ${n} ${n === 1 ? "copy" : "copies"} from this PC`);
+  }
+
   const ago = (secs: number | null) => {
     if (!secs) return "not yet";
     const d = Date.now() / 1000 - secs;
@@ -474,11 +481,32 @@
             </span>
             <button class="btn" onclick={disconnect}>Use this PC's own library</button>
           </div>
+          <div class="row">
+            <span class="what">
+              Kept on this PC
+              <small class="num">
+                {#if ui.kept.episodes.length || ui.kept.books.length}
+                  {[
+                    ui.kept.books.length ? `${ui.kept.books.length} ${ui.kept.books.length === 1 ? "audiobook" : "audiobooks"}` : "",
+                    ui.kept.episodes.length ? `${ui.kept.episodes.length} ${ui.kept.episodes.length === 1 ? "episode" : "episodes"}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" and ")}, {bytes(ui.kept.bytes)}.
+                {:else}
+                  Nothing yet. Choose “Keep on this PC” on an audiobook or an episode to play it when {ui.library.hostName} can't be reached.
+                {/if}
+                {#if Object.keys(ui.kept.busy).length}Copying {Object.keys(ui.kept.busy).length} now.{/if}
+              </small>
+            </span>
+            {#if ui.kept.episodes.length || ui.kept.books.length || Object.keys(ui.kept.busy).length}
+              <button class="btn" onclick={removeKept}>Remove all</button>
+            {/if}
+          </div>
         </div>
         <p class="note">
           Podcasts, audiobooks, Up next and your place in each come from {ui.library.hostName}, and stay in step with it.
-          Audiobooks and episodes stream from there; nothing is copied here. Hotkeys, game levels and the rest of these
-          settings belong to this PC.
+          Audiobooks and episodes stream from there, unless a copy is kept on this PC; a kept episode is removed once
+          it has been played. Hotkeys, game levels and the rest of these settings belong to this PC.
         </p>
       {:else}
         <p class="lead">Listen on another PC at home from this one's library, or use another PC's library here. Audiobooks stream; nothing is copied, and your place follows you.</p>

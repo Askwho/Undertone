@@ -69,6 +69,10 @@ copies refuse updates signed with any other key.
   (`dispatch`) or sends it to the PC whose library is in use. The `media://` and
   `thumb://` protocols are forwarded the same way, and the host's library events are
   relayed back over server-sent events.
+- `kept.rs`: copies kept on a PC of episodes and books from another PC's library. The
+  protocols play a kept copy before asking the host, and while the host can't be reached
+  `lib_call` is answered from the details kept with each copy (places are held and sent
+  later).
 - `smtc.rs`: Windows media controls.
 - `overlay.rs`: the in-game controls window.
 - `src/`: the window (`App.svelte`, `views/`), the in-game controls (`Overlay.svelte`),

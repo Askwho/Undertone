@@ -116,7 +116,14 @@ so you can stop on one PC and carry on from the same spot on the other.
 
 Each PC keeps its own hotkeys, game levels and other settings. **Use this PC's own
 library** switches back; the second PC's own library is left as it was. The main PC needs
-to be on, with Undertone running, for the other one to play.
+to be on, with Undertone running, for the other one to stream from it.
+
+To listen while the main PC is off or out of reach (a laptop on a trip, say), choose **Keep
+on this PC** on an audiobook or an episode first; for episodes the download button does the
+same. While the main PC can't be reached, the second PC shows only what it has kept, plays
+it from its own disk, and sends your place back to the main PC once it can reach it again.
+A kept episode is removed once you have played it. *Settings* shows what is kept and how
+much space it takes, with a button to remove it all.
 
 If the other PC can't find or reach it, check these on the PC with the library:
 
@@ -192,6 +199,7 @@ share your library with your other PCs at home (it is off unless you turn it on)
 - Library and settings: `%APPDATA%\com.undertone.player\` (with `devices.json`, the PCs
   paired with this one, and `remote.json`, the PC whose library this one uses)
 - Downloaded episodes, artwork and the log: `%LOCALAPPDATA%\com.undertone.player\`
+  (copies kept from another PC's library are in its `kept` folder)
 - Your audiobooks stay where they are. Undertone only ever deletes files in its own
   download folder.
 

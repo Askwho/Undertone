@@ -3,7 +3,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type Episode } from "./api";
 import { engine, player } from "./engine.svelte";
-import { elsewhere, go, notify, startDownload, ui, type MenuEntry } from "./store.svelte";
+import { elsewhere, go, isKept, keeping, notify, startDownload, toggleKept, ui, type MenuEntry } from "./store.svelte";
 
 const queueIds = () => ui.queue.map((e) => e.id);
 
@@ -64,7 +64,17 @@ export async function setPlayed(ep: Episode, played: boolean) {
   });
 }
 
+/**
+ * The download button: on another PC's library it keeps a copy on this PC, which is
+ * what downloading means to the PC you are sitting at.
+ */
 export async function toggleDownload(ep: Episode) {
+  if (elsewhere()) return toggleKept("episode", ep.id, ep.title);
+  return toggleHostDownload(ep);
+}
+
+/** Downloads an episode where the library is (or removes the download). */
+async function toggleHostDownload(ep: Episode) {
   if (isDownloaded(ep)) {
     await api.deleteDownload(ep.id);
     ui.downloads[ep.id] = false;
@@ -171,7 +181,15 @@ export function episodeMenu(
     items.push({ label: "Put back in the Inbox", icon: "inbox", run: () => putBack(ep) }, "sep");
   }
   items.push({ label: ep.played ? "Mark as unplayed" : "Mark as played", icon: ep.played ? "undo" : "check", run: () => setPlayed(ep, !ep.played) });
-  if (isDownloaded(ep)) items.push({ label: "Remove download", icon: "trash", run: () => toggleDownload(ep) });
+  if (elsewhere()) {
+    // A copy here plays when the other PC can't be reached; a download there doesn't.
+    if (isKept("episode", ep.id)) items.push({ label: "Remove from this PC", icon: "trash", run: () => toggleKept("episode", ep.id, ep.title) });
+    else if (keeping("episode", ep.id) != null) items.push({ label: "Stop copying to this PC", icon: "x", run: () => toggleKept("episode", ep.id, ep.title) });
+    else items.push({ label: "Keep on this PC", icon: "download", run: () => toggleKept("episode", ep.id, ep.title) });
+    const host = ui.library.hostName;
+    if (isDownloaded(ep)) items.push({ label: `Remove the download on ${host}`, icon: "trash", run: () => toggleHostDownload(ep) });
+    else if (ui.progress[ep.id] == null) items.push({ label: `Download on ${host}`, icon: "download", run: () => toggleHostDownload(ep) });
+  } else if (isDownloaded(ep)) items.push({ label: "Remove download", icon: "trash", run: () => toggleDownload(ep) });
   else if (ui.progress[ep.id] == null) items.push({ label: "Download", icon: "download", run: () => toggleDownload(ep) });
   items.push("sep");
   items.push({ label: "Show notes and chapters", icon: "list", run: () => (ui.sheet = ep.id) });

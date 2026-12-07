@@ -4,7 +4,7 @@
   import { onMount, untrack } from "svelte";
   import { api, initLibrary, type BookScan, type LibraryStatus, type RefreshProgress, type Settings as AppSettings } from "./lib/api";
   import { engine, player } from "./lib/engine.svelte";
-  import { checkForUpdate, downloadChanged, elsewhere, go, goBack, reloadBooks, shownBooks, ui, watchDownloads, type View } from "./lib/store.svelte";
+  import { checkForUpdate, downloadChanged, elsewhere, go, goBack, loadKept, notify, reloadBooks, shownBooks, ui, watchDownloads, type View } from "./lib/store.svelte";
   import EpisodeSheet from "./components/EpisodeSheet.svelte";
   import Icon from "./components/Icon.svelte";
   import Menu from "./components/Menu.svelte";
@@ -56,6 +56,7 @@
 
   /** The library couldn't be read at startup (another PC's, out of reach): try again when it answers. */
   let missedLibrary = false;
+  let awayTimer: ReturnType<typeof setTimeout> | undefined;
   /** The player has done its own restoring at startup. */
   let engineReady = false;
 
@@ -66,6 +67,7 @@
       ui.settings = sv.settings;
       ui.hotkeyErrors = sv.hotkeyErrors;
       ui.library = await initLibrary().catch(() => ui.library);
+      await loadKept().catch(() => {});
       try {
         ui.podcasts = await api.listPodcasts();
         ui.queue = await api.queue();
@@ -82,7 +84,20 @@
     })();
     unsubs.push(
       listen<LibraryStatus>("remote-status", async (e) => {
+        const was = ui.library.connected;
         ui.library = { ...e.payload, libraryId: ui.library.libraryId };
+        // Out of reach for more than a moment: show what is kept on this PC instead.
+        // (Coming back, the lists are fetched again when that PC says so.)
+        if (was && !e.payload.connected && e.payload.hostName) {
+          clearTimeout(awayTimer);
+          awayTimer = setTimeout(async () => {
+            if (ui.library.connected) return;
+            await reloadLibrary().catch(() => {});
+            await reloadBooks().catch(() => {});
+            ui.inboxTick++;
+          }, 5000);
+        }
+        if (e.payload.connected && !was) ui.inboxTick++;
         if (e.payload.connected && missedLibrary) {
           missedLibrary = false;
           await reloadLibrary().catch(() => (missedLibrary = true));
@@ -108,6 +123,18 @@
       }),
     );
     unsubs.push(listen("books-changed", () => reloadBooks()));
+    // Copies kept on this PC from another PC's library.
+    unsubs.push(listen("kept-changed", () => loadKept().catch(() => {})));
+    unsubs.push(
+      listen<{ key: string; fraction: number }>("kept-progress", (e) => {
+        if (e.payload.key in ui.kept.busy) ui.kept.busy[e.payload.key] = e.payload.fraction;
+      }),
+    );
+    unsubs.push(
+      listen<{ key: string; error: string }>("kept-failed", (e) => {
+        notify(`Couldn't copy that to this PC: ${e.payload.error}`);
+      }),
+    );
     unsubs.push(
       listen("inbox-changed", () => {
         ui.inboxTick++;
@@ -318,7 +345,7 @@
         class="where"
         class:lost={!ui.library.connected}
         onclick={() => go({ name: "settings" })}
-        title={ui.library.connected ? `Your library is on ${ui.library.hostName}` : (ui.library.error ?? "")}
+        title={ui.library.connected ? `Your library is on ${ui.library.hostName}` : `${ui.library.error ?? ""} Showing what is kept on this PC until it answers.`}
       >
         <i></i>
         <span>{ui.library.connected ? `Library on ${ui.library.hostName}` : `Not connected to ${ui.library.hostName}`}</span>

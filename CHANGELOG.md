@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 (7 December 2026)
+## 0.7.1 (7 December 2026)
 
 ### One library, more than one PC
 
@@ -12,6 +12,11 @@
   carry on from the same spot.
 - **Bring your settings across** when pairing: hotkeys, speeds and game levels. Each PC
   keeps its own settings after that.
+- **Keep a copy for when you're away.** Choose *Keep on this PC* on an audiobook or an
+  episode (the download button does it for episodes). The copy plays even when the main PC
+  is off or out of reach, and your place still goes back to the main PC: straight away
+  when it can be reached, or as soon as it can again. A kept episode is removed once
+  played; *Settings* shows what is kept and how much space it takes.
 - **Switch back at any time** with *Use this PC's own library*. The second PC's own library
   is kept as it was.
 

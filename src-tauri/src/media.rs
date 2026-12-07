@@ -60,7 +60,26 @@ pub struct Media {
     on_change: Mutex<Option<OnChange>>,
     /// Listens to every download as it arrives (pauses, loudness, chapters).
     pub analyzer: OnceLock<Arc<Analyzer>>,
-    remuxed: Mutex<HashMap<i64, Arc<Remux>>>,
+    remuxed: Mutex<HashMap<PathBuf, Arc<Remux>>>,
+}
+
+/// Whether `path` is the file of episode `id` in the episodes folder (`{id}.{ext}`).
+fn same_episode(path: &Path, id: i64) -> bool {
+    path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next()) == Some(id.to_string().as_str())
+}
+
+/// The file extension that suits a piece of audio, from its content type.
+pub fn ext_for_type(content_type: &str) -> &'static str {
+    match content_type.split(';').next().unwrap_or("").trim() {
+        "audio/mp4" | "audio/x-m4a" | "audio/m4a" => "m4a",
+        "audio/aac" => "aac",
+        "audio/ogg" => "ogg",
+        "audio/opus" => "opus",
+        "audio/flac" => "flac",
+        "audio/wav" => "wav",
+        "video/mp4" => "mp4",
+        _ => "mp3",
+    }
 }
 
 fn ext_for(url: &str, mime: Option<&str>) -> &'static str {
@@ -266,7 +285,7 @@ impl Media {
         let dl = Arc::new(Dl { rx: rx.clone(), part: part.clone(), final_path: final_path.clone() });
         active.insert(id, dl.clone());
         drop(active);
-        self.remuxed.lock().unwrap().remove(&id);
+        self.remuxed.lock().unwrap().retain(|p, _| !same_episode(p, id));
         if let Some(a) = self.analyzer.get() {
             a.start(id, Source::Growing { part: part.clone(), done: final_path.clone(), rx }, ext);
         }
@@ -409,7 +428,7 @@ impl Media {
 
     /// Drops what was learned about a download that no longer exists.
     fn forget(&self, id: i64) {
-        self.remuxed.lock().unwrap().remove(&id);
+        self.remuxed.lock().unwrap().retain(|p, _| !same_episode(p, id));
         if let Some(a) = self.analyzer.get() {
             a.forget(id);
         }
@@ -553,7 +572,29 @@ impl Media {
         let Some(path) = self.local_file(id) else {
             return plain(StatusCode::NOT_FOUND, "not downloaded");
         };
-        let cached = self.remuxed.lock().unwrap().get(&id).cloned();
+        self.serve_remuxed(path, raw_start, req_end).await
+    }
+
+    /// Serves any file on this PC for the player (a copy kept from another PC's library):
+    /// as it is, or repackaged as an MP4 the way `serve` does for an episode.
+    pub async fn serve_path(&self, path: PathBuf, range: Option<&str>, repackaged: bool) -> Resp {
+        let Some((raw_start, req_end)) = parse_range(range) else {
+            return plain(StatusCode::RANGE_NOT_SATISFIABLE, "bad range");
+        };
+        if repackaged {
+            return self.serve_remuxed(path, raw_start, req_end).await;
+        }
+        let mime = mime_for(&path.to_string_lossy(), None);
+        serve_file(&path, raw_start, req_end, &mime).await
+    }
+
+    /// Serves a picture from a file on this PC.
+    pub async fn serve_image(&self, path: &Path) -> Option<Resp> {
+        tokio::fs::read(path).await.ok().map(image_resp)
+    }
+
+    async fn serve_remuxed(&self, path: PathBuf, raw_start: i64, req_end: Option<u64>) -> Resp {
+        let cached = self.remuxed.lock().unwrap().get(&path).cloned();
         let remux = match cached {
             Some(r) => r,
             None => {
@@ -565,11 +606,11 @@ impl Media {
                         if map.len() >= 3 {
                             map.clear();
                         }
-                        map.insert(id, r.clone());
+                        map.insert(path.clone(), r.clone());
                         r
                     }
                     Ok(Err(e)) => {
-                        log::warn!("couldn't repackage episode {id}: {e:#}");
+                        log::warn!("couldn't repackage {}: {e:#}", path.display());
                         return plain(StatusCode::NOT_FOUND, "can't repackage");
                     }
                     Err(_) => return plain(StatusCode::INTERNAL_SERVER_ERROR, "repackaging failed"),

@@ -816,7 +816,9 @@ class Engine {
    */
   async load(ep: Episode, opts: { autoplay: boolean; at?: number; rewind?: boolean }) {
     const token = ++this.loadToken;
-    if (player.episode && player.episode.id !== ep.id) this.save();
+    // Playing, the place moves on: write it. Paused, it was written when it paused or
+    // was moved, and writing it again could undo listening done since on another PC.
+    if (player.episode && player.episode.id !== ep.id && player.playing) this.save();
     this.flushStats();
     const pod = podcastById(ep.podcastId);
     player.book = null;
@@ -901,7 +903,7 @@ class Engine {
       return;
     }
     const token = ++this.loadToken;
-    this.save();
+    if (player.playing) this.save();
     this.flushStats();
     this.switching = token;
     let failed: string | null = null;

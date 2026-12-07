@@ -5,6 +5,7 @@ mod catalog;
 mod datamove;
 mod db;
 mod feeds;
+mod kept;
 mod logger;
 mod media;
 mod mix;
@@ -123,6 +124,8 @@ pub struct App {
     remote: remote::Remote,
     /// This PC's library, shared with other PCs.
     host: remote::Host,
+    /// Copies kept here of episodes and books from another PC's library.
+    kept: kept::Kept,
 }
 
 /// The main window's position and size (physical pixels) when it isn't maximised.
@@ -1581,7 +1584,11 @@ pub fn run() {
                     return;
                 }
                 if st.remote.link().is_some() {
-                    // Played from the PC whose library this is.
+                    // A copy kept on this PC, else played from the PC whose library this is.
+                    if let Some(file) = path.parse::<i64>().ok().and_then(|id| st.kept.media_file(&st, id)) {
+                        responder.respond(st.media.serve_path(file, range.as_deref(), repackaged).await);
+                        return;
+                    }
                     responder.respond(st.remote.fetch("media", &path, query.as_deref(), range.as_deref()).await);
                     return;
                 }
@@ -1605,6 +1612,12 @@ pub fn run() {
                     return;
                 }
                 if st.remote.link().is_some() {
+                    if let Some(file) = st.kept.picture(&st, &path, big) {
+                        if let Some(r) = st.media.serve_image(&file).await {
+                            responder.respond(r);
+                            return;
+                        }
+                    }
                     responder.respond(st.remote.fetch("thumb", &path, query.as_deref(), None).await);
                     return;
                 }
@@ -1712,6 +1725,7 @@ pub fn run() {
                 scan_again: AtomicBool::new(false),
                 remote,
                 host,
+                kept: kept::Kept::new(&local_dir),
             }));
             remote::watch_events(&handle);
             remote::apply_sharing(&handle);
@@ -1884,6 +1898,10 @@ pub fn run() {
             remote::sharing_info,
             remote::sharing_code,
             remote::sharing_forget,
+            kept::kept_list,
+            kept::keep,
+            kept::unkeep,
+            kept::unkeep_all,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Undertone")

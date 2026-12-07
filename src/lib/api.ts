@@ -483,4 +483,19 @@ export const api = {
   sharing: () => invoke<Sharing>("sharing_info"),
   sharingCode: () => invoke<Sharing>("sharing_code"),
   sharingForget: (id: string) => invoke<Sharing>("sharing_forget", { id }),
+  // Copies kept on this PC of episodes and books from another PC's library.
+  keptList: () => invoke<KeptList>("kept_list"),
+  keep: (kind: KeptKind, id: number) => invoke<void>("keep", { kind, id }),
+  unkeep: (kind: KeptKind, id: number) => invoke<void>("unkeep", { kind, id }),
+  unkeepAll: () => invoke<void>("unkeep_all"),
 };
+
+export type KeptKind = "episode" | "book";
+
+export interface KeptList {
+  episodes: number[];
+  books: number[];
+  /** Copies being made ("e12" for an episode, "b3" for a book), and how far along: 0 to 1. */
+  busy: Record<string, number>;
+  bytes: number;
+}

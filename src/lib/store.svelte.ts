@@ -1,4 +1,4 @@
-import { api, library, type Book, type BookScan, type Episode, type LibraryStatus, type MixState, type Podcast, type RefreshProgress, type Settings, type UpdateInfo } from "./api";
+import { api, library, type Book, type BookScan, type Episode, type KeptKind, type KeptList, type LibraryStatus, type MixState, type Podcast, type RefreshProgress, type Settings, type UpdateInfo } from "./api";
 
 export type View =
   | { name: "home" }
@@ -60,10 +60,41 @@ export const ui = $state({
   updating: null as { got: number; total: number | null } | null,
   /** The library in use: this PC's own, or another PC's on the network. */
   library: library as LibraryStatus,
+  /** Copies kept on this PC from another PC's library. */
+  kept: { episodes: [], books: [], busy: {}, bytes: 0 } as KeptList,
 });
 
 /** Using another PC's library (so its folders, downloads and feeds are that PC's business). */
 export const elsewhere = () => ui.library.hostName != null;
+
+/** That PC can't be reached just now, so only what is kept on this PC is here. */
+export const unreachable = () => elsewhere() && !ui.library.connected;
+
+/** A copy of it is kept on this PC. */
+export const isKept = (kind: KeptKind, id: number) => (kind === "book" ? ui.kept.books : ui.kept.episodes).includes(id);
+
+/** How far along a copy being made is (0 to 1), or null if none is under way. */
+export const keeping = (kind: KeptKind, id: number): number | null => ui.kept.busy[(kind === "book" ? "b" : "e") + id] ?? null;
+
+export async function loadKept() {
+  ui.kept = elsewhere() ? await api.keptList() : { episodes: [], books: [], busy: {}, bytes: 0 };
+}
+
+/** Keeps a copy on this PC, or stops keeping it (or calls off one being made). */
+export async function toggleKept(kind: KeptKind, id: number, title: string) {
+  try {
+    if (isKept(kind, id) || keeping(kind, id) != null) {
+      await api.unkeep(kind, id);
+      notify(isKept(kind, id) ? `Removed ${title} from this PC` : "Stopped copying it to this PC");
+    } else {
+      await api.keep(kind, id);
+      notify(`Copying ${title} to this PC`);
+    }
+  } catch (e) {
+    notify(String(e));
+  }
+  await loadKept();
+}
 
 /** Looks for a newer Undertone. Quiet unless asked: a failed check by itself says nothing. */
 export async function checkForUpdate(asked = false): Promise<UpdateInfo | null> {
