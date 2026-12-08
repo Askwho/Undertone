@@ -640,6 +640,7 @@ class Engine {
       const dt = this.lastTick ? (mono - this.lastTick) / 1000 : 0;
       this.lastTick = mono;
       if (dt > 0 && dt < 2) {
+        if (!player.book && ep?.id === this.onDeck.id) this.onDeck.listened += dt;
         this.stats.listened += dt;
         this.stats.speedSaved += dt * (a.playbackRate - 1);
       }
@@ -814,11 +815,30 @@ class Engine {
    * Loads a podcast episode. `rewind` backs up a little if it has been a while since
    * it was last heard (coming back to it after a restart, or from the audiobook).
    */
-  async load(ep: Episode, opts: { autoplay: boolean; at?: number; rewind?: boolean }) {
+  async load(ep: Episode, opts: { autoplay: boolean; at?: number; rewind?: boolean; keep?: boolean }) {
     const token = ++this.loadToken;
+    this.intent++;
     // Playing, the place moves on: write it. Paused, it was written when it paused or
     // was moved, and writing it again could undo listening done since on another PC.
     if (player.episode && player.episode.id !== ep.id && player.playing) this.save();
+    // The episode this one takes the place of: in the player, or waiting behind the
+    // audiobook. (Not one that was still being opened when this pick overtook it.)
+    const left = decks.episode && decks.episode.id !== ep.id && decks.episode.id !== this.opening ? decks.episode : null;
+    const reached = left && !player.book && player.episode?.id === left.id ? player.position : 0;
+    const was = this.onDeck;
+    // Whether it is worth keeping, where that is known: it came from Up next, already
+    // had a place when it was loaded, or has been listened to since.
+    const worth = left && was.id === left.id ? was.queued || was.begun || was.listened > 5 : null;
+    // One that has just played to its end is done with, though the library may not
+    // have been told so yet.
+    const ended = this.finishing && !player.book && player.episode?.id === left?.id;
+    const kept = opts.keep && left && !ended ? this.queueWork(() => this.keepWaiting(left.id, reached, worth)) : null;
+    this.opening = ep.id;
+    // (Coming back to the same episode from the audiobook, what was known of it stands.)
+    if (was.id !== ep.id) {
+      const queued = ep.queuePos != null || ui.queue.some((q) => q.id === ep.id);
+      this.onDeck = { id: ep.id, queued, begun: !ep.played && ep.position > 5, listened: 0 };
+    }
     this.flushStats();
     const pod = podcastById(ep.podcastId);
     player.book = null;
@@ -839,18 +859,88 @@ class Engine {
     player.speed = pod?.speed ?? ui.settings?.defaultSpeed ?? 1;
     player.trim = pod?.trim ?? ui.settings?.trimSilence ?? "off";
     if (!(await this.begin(ep, at, opts.autoplay, token))) return;
+    this.opening = 0;
     if (heard && !opts.autoplay) this.pausedAt = heard;
     this.loadChapters(ep.id, token);
-    if (ep.queuePos != null) {
-      ui.queue = await api.queueRemove(ep.id);
-      if (token !== this.loadToken) return;
-    }
+    // Up next follows by itself: playing doesn't wait for it, or fail with it.
+    this.queueWork(() => this.tidyQueue(ep, kept));
     if (ep.played) {
       api.setPlayed(ep.id, false).catch(() => {});
       ep.played = false;
     }
     if (opts.autoplay) await this.play();
     this.report();
+  }
+
+  /**
+   * Counts what the listener has asked for. Choosing something means asking the library
+   * about it first, and the answers can come back out of order: one that arrives after
+   * a later choice was made is dropped, so the last thing picked is what plays.
+   */
+  private intent = 0;
+  /** The episode a load is still opening: it hasn't begun to play, so it was never left. */
+  private opening = 0;
+  /**
+   * What is known of the episode on the podcast deck, for deciding whether it is kept
+   * when the listener turns away from it: whether it was taken from Up next, whether it
+   * already had a place when it was loaded, and for how long it has been heard since
+   * (time spent playing: a skipped intro or a jump along it is not listening).
+   */
+  private onDeck = { id: 0, queued: false, begun: false, listened: 0 };
+  /** The changes a load makes to Up next, one after another in the order they were asked for. */
+  private queueJobs: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Runs a change to Up next after those asked for before it. Each takes a moment to
+   * reach the library, and two under way at once could finish in either order: an
+   * episode put back by the latest pick must not be taken out again by the one before.
+   */
+  private queueWork<T>(job: () => Promise<T>): Promise<T> {
+    const run = this.queueJobs.then(job, job);
+    this.queueJobs = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * Puts the episode the listener turned away from at the top of Up next, so that
+   * picking something else never loses it: it carries on after the one picked.
+   * `reached` is how far the player had got with it, `worth` whether it is known to be
+   * worth keeping (null: go by the place the library has for it). Returns it if it
+   * went in.
+   *
+   * It is kept if it came from Up next or has been listened to. One picked by a slip of
+   * the mouse a moment ago is neither. Nor is one marked played since it was loaded, or
+   * left in its last moments (its skipped outro, or the few seconds that would only
+   * start it over).
+   */
+  private async keepWaiting(id: number, reached: number, worth: boolean | null): Promise<Episode | null> {
+    try {
+      const left = await api.episode(id);
+      if (!left || left.played) return null;
+      const at = Math.max(reached, left.position);
+      if (!(worth ?? left.position > 5)) return null;
+      const outro = podcastById(left.podcastId)?.skipOutro ?? 0;
+      const d = left.duration ?? 0;
+      if (d > 0 && at >= d - Math.max(3, d > outro + 60 ? outro : 0)) return null;
+      ui.queue = await api.queueAdd(id, true);
+      return left;
+    } catch {
+      // The library is out of reach. The episode keeps its place all the same.
+      return null;
+    }
+  }
+
+  /** Up next after a load: the episode that was left is back in it, the one loaded is out of it. */
+  private async tidyQueue(ep: Episode, kept: Promise<Episode | null> | null) {
+    try {
+      // One change at a time, so the list shown is the one that results.
+      const back = await kept;
+      if (ep.queuePos != null || ui.queue.some((q) => q.id === ep.id)) ui.queue = await api.queueRemove(ep.id);
+      // (Said only if it wouldn't take an Undo off the screen.)
+      if (back && !ui.notice?.action) notify(`${back.title} will carry on after this one.`);
+    } catch {
+      /* the library is out of reach: Up next is as it was */
+    }
   }
 
   /**
@@ -903,6 +993,7 @@ class Engine {
       return;
     }
     const token = ++this.loadToken;
+    this.intent++;
     if (player.playing) this.save();
     this.flushStats();
     this.switching = token;
@@ -943,10 +1034,18 @@ class Engine {
   /** Plays an audiobook from a place in it (a chapter, a bookmark). */
   async playBookAt(id: number, at: number) {
     this.seekedAt = Date.now();
-    if (player.book?.book.id === id) {
-      this.seekBook(at);
+    const d = player.book;
+    if (d?.book.id !== id) return this.loadBook(id, { autoplay: true, at });
+    const target = clamp(at, 0, Math.max(0, d.book.duration - 0.5));
+    if (this.locate(target).idx === player.fileIdx && !player.error) {
+      this.seekTo(this.locate(target).within);
+      // A place that was asked for is played from exactly, however long the pause was.
+      this.pausedAt = 0;
       await this.play();
-    } else await this.loadBook(id, { autoplay: true, at });
+    }
+    // In another file of the book: that file is opened playing. (Opening it and then
+    // pressing play would play the old file for a moment, and leave the new one paused.)
+    else await this.openBookAt(target, true);
   }
 
   /** Where the audiobook in the player is, in seconds from its start, as of this instant. */
@@ -1000,13 +1099,73 @@ class Engine {
     else this.openBookAt(target, player.playing);
   }
 
+  /**
+   * Takes in the audiobook in the player as the library has it now. A book still being
+   * made gains chapters between one scan and the next; without this the player would
+   * go on believing the old last file ends the book. The file playing keeps its place.
+   */
+  async refreshBook() {
+    const d = player.book;
+    const cur = d?.files[player.fileIdx];
+    if (!d || !cur) return;
+    const fresh = await api.book(d.book.id).catch(() => null);
+    if (!fresh || fresh.book.missing || player.book !== d || d.files[player.fileIdx] !== cur) return;
+    const same =
+      fresh.files.length === d.files.length &&
+      fresh.chapters.length === d.chapters.length &&
+      fresh.files.every((f, i) => f.id === d.files[i].id && Math.abs(f.duration - d.files[i].duration) < 0.5);
+    if (same) return;
+    const idx = fresh.files.findIndex((f) => f.id === cur.id);
+    // The file playing is no longer part of it (the book was made again): it plays out
+    // as it is, and the book is read afresh when it is next opened.
+    if (idx < 0) return;
+    // Where you are is the player's to say, not the library's.
+    fresh.book.position = d.book.position;
+    fresh.book.lastPlayedAt = d.book.lastPlayedAt;
+    fresh.book.finished = d.book.finished;
+    player.book = fresh;
+    player.fileIdx = idx;
+    if (decks.book?.id === fresh.book.id) decks.book = fresh.book;
+    this.syncChapter(false);
+    this.report();
+  }
+
+  /**
+   * Says, later, whether the listener has put something else in the player or picked
+   * something since now. What an ending sets in train (the next episode, the next
+   * book, stopping) gives way to that.
+   */
+  private movedOn(): () => boolean {
+    const token = this.loadToken;
+    const intent = this.intent;
+    return () => token !== this.loadToken || intent !== this.intent;
+  }
+
   /** One file of the book has played to its end: on to the next, or the book is done. */
   private async bookFileEnded() {
-    const d = player.book;
+    let d = player.book;
     if (this.finishing || !d) return;
     this.finishing = true;
     const stopHere = player.sleep === "episode";
     if (stopHere) this.setSleep(null);
+    // As for an episode: what the listener opens meanwhile is theirs.
+    const moved = this.movedOn();
+    const ended = d.files[player.fileIdx];
+    if (!d.files[player.fileIdx + 1]) {
+      // The last file as far as the player knows. A book still being made may have
+      // gained chapters since it was opened: ask before calling it finished.
+      await this.refreshBook();
+      if (moved()) return;
+      d = player.book ?? d;
+      const now = d.files[player.fileIdx];
+      if (ended && now?.id === ended.id && now.duration > ended.duration + 1) {
+        // The file itself has grown (a book kept in one file, made again with more in
+        // it): carry on from where the old one ended.
+        await this.openBookAt(now.offset + ended.duration, !stopHere);
+        if (stopHere) notify("The sleep timer paused at the end of the chapter.");
+        return;
+      }
+    }
     const next = d.files[player.fileIdx + 1];
     if (next) {
       await this.openBookAt(next.offset, !stopHere);
@@ -1022,7 +1181,9 @@ class Engine {
       shelved.finished = true;
       shelved.position = 0;
     }
+    if (moved()) return;
     const follow = stopHere ? null : await api.nextInSeries(d.book.id).catch(() => null);
+    if (moved()) return;
     if (follow) {
       notify(`Finished ${d.book.title}. On to ${follow.title}${follow.series ? `, next in ${follow.series}` : ""}.`);
       await this.loadBook(follow.id, { autoplay: true });
@@ -1039,13 +1200,16 @@ class Engine {
    * picks up where it was, a few seconds back if it has been a while.
    */
   async swap() {
+    const pick = ++this.intent;
     if (player.book) {
       let ep = decks.episode ? await api.episode(decks.episode.id).catch(() => null) : null;
+      if (pick !== this.intent) return;
       if (!ep || ep.played) ep = ui.queue[0] ?? null;
       if (!ep) return notify("No podcast is waiting. Add episodes to Up next and one press brings you back to them.");
       await this.load(ep, { autoplay: true, rewind: true });
     } else {
       const id = decks.book && !decks.book.finished ? decks.book.id : ((await api.resumeState().catch(() => null))?.bookId ?? null);
+      if (pick !== this.intent) return;
       if (id == null) return notify("No audiobook on the go yet. Start one from Audiobooks and one press brings you back to it.");
       await this.loadBook(id, { autoplay: true, rewind: true });
     }
@@ -1146,10 +1310,26 @@ class Engine {
     return this.follow({ kind: d ? "book" : "podcast", id: d ? d.book.id : ep.id, position: fresh.position, at: fresh.lastPlayedAt }, true);
   }
 
+  /**
+   * Plays the episode the listener picked. The one it interrupts goes to the top of Up
+   * next, to carry on with afterwards.
+   */
   async playEpisode(id: number) {
     if (player.episode?.id === id) return this.play();
-    const ep = await api.episode(id);
-    if (ep) await this.load(ep, { autoplay: true });
+    await this.playFound(() => api.episode(id));
+  }
+
+  /**
+   * Plays the episode a question to the library comes back with (the first unplayed of
+   * a podcast, the top of Up next), as the listener's pick. The pick is counted from
+   * the moment it was made, not from when the answer arrives, so a later pick wins.
+   */
+  async playFound(find: () => Promise<Episode | null | undefined>) {
+    const pick = ++this.intent;
+    const ep = await find();
+    if (!ep || pick !== this.intent) return;
+    if (!player.book && player.episode?.id === ep.id) return this.play();
+    await this.load(ep, { autoplay: true, keep: true });
   }
 
   async play() {
@@ -1381,7 +1561,9 @@ class Engine {
   /** Minutes from now, "episode" for the end of this episode, or null to cancel. */
   setSleep(v: number | "episode" | null) {
     player.sleep = v == null ? null : v === "episode" ? "episode" : { at: Date.now() + v * 60_000, minutes: v };
-    if (!player.sleep && this.fade && this.ctx) {
+    // Whatever fade the last timer had begun is over (adding time in its final seconds
+    // would otherwise leave the sound turned down). A new one fades when it is due.
+    if (this.fade && this.ctx) {
       this.fade.gain.cancelScheduledValues(this.ctx.currentTime);
       this.fade.gain.setTargetAtTime(1, this.ctx.currentTime, 0.1);
     }
@@ -1414,9 +1596,16 @@ class Engine {
     }
   }
 
+  /**
+   * Skips to the first episode waiting in Up next. The one skipped keeps its place (it
+   * is under "Pick up where you left off") but does not go back into Up next: it was
+   * moved on from, and putting it back would have Next go round in circles.
+   */
   async next() {
     const cur = player.episode?.id;
+    const pick = ++this.intent;
     const q = await api.queue();
+    if (pick !== this.intent) return;
     const nxt = q.find((e) => e.id !== cur);
     if (nxt) await this.load(nxt, { autoplay: true });
     else notify("Nothing is up next. Add episodes to Up next to keep listening.");
@@ -1427,6 +1616,10 @@ class Engine {
     const ep = player.episode;
     if (this.finishing || !ep) return;
     this.finishing = true;
+    // If the listener puts something else in the player while the library is being
+    // asked what follows, that is theirs: this episode's ending has no more say.
+    // (So is something they have picked that the library is still being asked about.)
+    const moved = this.movedOn();
     const stopHere = player.sleep === "episode";
     if (stopHere) this.setSleep(null);
     this.flushStats();
@@ -1434,10 +1627,12 @@ class Engine {
     ep.played = true;
     ep.position = 0;
     ui.libraryTick++;
-    const q = await api.queue();
+    const q = await api.queue().catch(() => ui.queue);
     ui.queue = q;
+    if (moved()) return;
     let nxt: Episode | null = q.find((e) => e.id !== ep.id) ?? null;
     if (!nxt && ui.settings?.keepPlaying) nxt = await api.nextAuto(ep.id).catch(() => null);
+    if (moved()) return;
     if (nxt) {
       await this.load(nxt, { autoplay: !stopHere });
       if (stopHere) notify("The sleep timer stopped at the end of the episode.");
@@ -1510,6 +1705,8 @@ class Engine {
     await listen<{ kind: "podcast" | "book"; id: number; position: number; at: number }>("progress-changed", (e) => {
       this.follow(e.payload);
     });
+    // The audiobook folders were read again: the book in the player may have grown.
+    await listen("books-changed", () => this.refreshBook());
     // Back in touch with the PC whose library this is: what was missed meanwhile.
     await listen<{ connected: boolean }>("remote-status", (e) => {
       if (e.payload.connected && player.episode) this.refreshAnalysis();

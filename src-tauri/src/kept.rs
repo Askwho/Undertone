@@ -306,8 +306,15 @@ impl Kept {
                         }
                     }
                 }
-                // A kept episode is finished with once played, as a download is.
-                "set_played" if flag(a, "played") => dropped = id_of(a, "episodeId").filter(|id| m.episodes.contains_key(id)),
+                // The library has taken a place saved from here: the kept copy's details
+                // follow, or a start while away would open it where it was when it was
+                // last looked up, an hour's listening ago. (A kept episode is finished
+                // with once played, as a download is.)
+                "save_progress" | "set_played" | "save_book_progress" | "set_book_finished" => {
+                    let (noted, done) = note_place(m, cmd, a);
+                    changed = noted;
+                    dropped = done;
+                }
                 _ => {}
             }
             if changed {
@@ -423,36 +430,10 @@ impl Kept {
                     };
                     json!({"active": active, "episodeId": episode, "bookId": book})
                 }
-                "save_progress" | "set_played" => {
-                    let id = id_of(a, "episodeId").unwrap_or(0);
-                    if let Some(e) = m.episodes.get_mut(&id) {
-                        let ep = &mut e.episode;
-                        if cmd == "save_progress" {
-                            ep["position"] = a["position"].clone();
-                            if ep.get("duration").is_none_or(Value::is_null) {
-                                ep["duration"] = a.get("duration").cloned().unwrap_or(Value::Null);
-                            }
-                        } else {
-                            ep["played"] = json!(flag(a, "played"));
-                            if flag(a, "played") {
-                                dropped = Some(id);
-                            }
-                        }
-                        ep["lastPlayedAt"] = json!(now_secs());
-                        write_manifest(dir, m);
-                    }
-                    st.remote.hold(cmd, a);
-                    Value::Null
-                }
-                "save_book_progress" | "set_book_finished" => {
-                    if let Some(b) = id_of(a, "bookId").and_then(|id| m.books.get_mut(&id)) {
-                        let book = &mut b.detail["book"];
-                        if cmd == "save_book_progress" {
-                            book["position"] = a["position"].clone();
-                        } else {
-                            book["finished"] = json!(flag(a, "finished"));
-                        }
-                        book["lastPlayedAt"] = json!(now_secs());
+                "save_progress" | "set_played" | "save_book_progress" | "set_book_finished" => {
+                    let (changed, done) = note_place(m, cmd, a);
+                    dropped = done;
+                    if changed {
                         write_manifest(dir, m);
                     }
                     st.remote.hold(cmd, a);
@@ -533,6 +514,45 @@ fn note_deck(m: &mut Manifest, a: &Value) -> bool {
     let changed = m.resume.as_ref() != Some(&r);
     m.resume = Some(r);
     changed
+}
+
+/// Notes a place saved, or something finished, on the details of the kept copy it is
+/// about: whether it went to the library just now or is being held for it. Returns
+/// whether anything kept changed, and the kept episode that is now played (to remove).
+fn note_place(m: &mut Manifest, cmd: &str, a: &Value) -> (bool, Option<i64>) {
+    match cmd {
+        "save_progress" | "set_played" => {
+            let id = id_of(a, "episodeId").unwrap_or(0);
+            let Some(e) = m.episodes.get_mut(&id) else { return (false, None) };
+            let ep = &mut e.episode;
+            let mut done = None;
+            if cmd == "save_progress" {
+                ep["position"] = a["position"].clone();
+                if ep.get("duration").is_none_or(Value::is_null) {
+                    ep["duration"] = a.get("duration").cloned().unwrap_or(Value::Null);
+                }
+            } else {
+                ep["played"] = json!(flag(a, "played"));
+                if flag(a, "played") {
+                    done = Some(id);
+                }
+            }
+            ep["lastPlayedAt"] = json!(now_secs());
+            (true, done)
+        }
+        "save_book_progress" | "set_book_finished" => {
+            let Some(b) = id_of(a, "bookId").and_then(|id| m.books.get_mut(&id)) else { return (false, None) };
+            let book = &mut b.detail["book"];
+            if cmd == "save_book_progress" {
+                book["position"] = a["position"].clone();
+            } else {
+                book["finished"] = json!(flag(a, "finished"));
+            }
+            book["lastPlayedAt"] = json!(now_secs());
+            (true, None)
+        }
+        _ => (false, None),
+    }
 }
 
 fn key_for(kind: &str, id: i64) -> String {
@@ -893,5 +913,30 @@ mod tests {
         let back: Manifest = serde_json::from_str(&s).unwrap();
         assert_eq!(back.episodes[&12].file, "e12.mp3");
         assert_eq!(back.books[&3].files[&135], "f135.m4a");
+    }
+
+    #[test]
+    fn a_place_saved_is_noted_on_the_kept_copy() {
+        let mut m = Manifest::default();
+        m.episodes.insert(12, KeptEpisode { episode: json!({"id": 12, "position": 0.0, "duration": null}), file: "e12.mp3".into(), size: 3, chapters: json!([]), kept_at: 1 });
+        m.books.insert(3, KeptBook { detail: json!({"book": {"id": 3, "position": 10.0}}), files: [(135, "f135.m4a".to_string())].into(), size: 9, kept_at: 2 });
+
+        // Where you got to, whether the library has just taken it or it is being held.
+        assert_eq!(note_place(&mut m, "save_progress", &json!({"episodeId": 12, "position": 640.5, "duration": 1800.0})), (true, None));
+        assert_eq!(m.episodes[&12].episode["position"], json!(640.5));
+        assert_eq!(m.episodes[&12].episode["duration"], json!(1800.0));
+        assert!(m.episodes[&12].episode["lastPlayedAt"].as_i64().unwrap() > 0);
+        assert_eq!(note_place(&mut m, "save_book_progress", &json!({"bookId": 3, "position": 7200.0, "fileId": 135, "offset": 12.0})), (true, None));
+        assert_eq!(m.books[&3].detail["book"]["position"], json!(7200.0));
+        assert_eq!(note_place(&mut m, "set_book_finished", &json!({"bookId": 3, "finished": true})), (true, None));
+        assert_eq!(m.books[&3].detail["book"]["finished"], json!(true));
+
+        // A kept episode that has been played is finished with.
+        assert_eq!(note_place(&mut m, "set_played", &json!({"episodeId": 12, "played": true})), (true, Some(12)));
+
+        // What isn't kept here, and what isn't a place, changes nothing.
+        assert_eq!(note_place(&mut m, "save_progress", &json!({"episodeId": 99, "position": 5.0})), (false, None));
+        assert_eq!(note_place(&mut m, "save_book_progress", &json!({"bookId": 99, "position": 5.0})), (false, None));
+        assert_eq!(note_place(&mut m, "queue_add", &json!({"episodeId": 12})), (false, None));
     }
 }

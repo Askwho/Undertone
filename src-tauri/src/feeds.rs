@@ -32,7 +32,11 @@ fn clean_html(s: &str) -> String {
 /// Pulls a tag's text out of the channel header (before the first <item>), for the
 /// few iTunes fields feed-rs doesn't surface.
 fn channel_header(xml: &str) -> &str {
-    let end = xml.find("<item").unwrap_or(xml.len().min(64_000));
+    let mut end = xml.find("<item").unwrap_or(xml.len().min(64_000));
+    // A feed with no <item> (Atom) is cut at a fixed length, which may fall inside a letter.
+    while !xml.is_char_boundary(end) {
+        end -= 1;
+    }
     &xml[..end]
 }
 
@@ -286,8 +290,10 @@ pub async fn refresh_many(
         async move {
             let r = refresh_one(&http, &db, id, &url, etag.as_deref(), lm.as_deref()).await;
             if let Err(e) = &r {
-                log::info!("feed {url} failed: {e:#}");
-                let _ = db.mark_checked(id, Some(&format!("{e:#}")));
+                // By its number, not its address: a private feed's address is its key.
+                let why = crate::logger::sites_only(&format!("{e:#}"));
+                log::info!("feed {id} failed: {why}");
+                let _ = db.mark_checked(id, Some(&why));
             }
             r
         }

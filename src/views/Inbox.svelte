@@ -121,7 +121,7 @@
 
   /** Going through the list from the keyboard: arrows move, Q queues, Delete dismisses. */
   function keys(e: KeyboardEvent) {
-    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.ctrlKey || e.altKey || e.metaKey || ui.sheet != null) return;
     const row = (e.target as HTMLElement).closest<HTMLElement>("[data-ep]");
     if (!row || e.target !== row || !page) return;
     const rows = [...page.querySelectorAll<HTMLElement>("[data-ep]")];

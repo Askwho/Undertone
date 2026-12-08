@@ -545,10 +545,17 @@ mod win {
                 let step = 0.03f32;
                 let next = if (desired - current).abs() <= step { desired } else { current + step * (desired - current).signum() };
                 if (next - current).abs() > 0.0005 {
+                    let owed = (m.last_set - m.original).abs() > 0.005;
                     unsafe {
                         let _ = s.vol.SetMasterVolume(next, std::ptr::null());
                     }
                     m.last_set = next;
+                    // The step that first takes an app off its own level (or brings it
+                    // back) changes what a crash would leave to be put right: a game
+                    // followed at full volume owes nothing until the level is lowered.
+                    if owed != ((next - m.original).abs() > 0.005) {
+                        managed_dirty = true;
+                    }
                 }
                 if ig && game_volume.is_none() {
                     game_volume = Some(next);

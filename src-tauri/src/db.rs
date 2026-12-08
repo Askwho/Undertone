@@ -177,7 +177,8 @@ fn pod_row(r: &Row) -> rusqlite::Result<Podcast> {
         image_url: r.get(5)?,
         link: r.get(6)?,
         last_checked: r.get(7)?,
-        last_error: r.get(8)?,
+        // (One noted by an older version may hold the feed's whole address.)
+        last_error: r.get::<_, Option<String>>(8)?.map(|e| crate::logger::sites_only(&e)),
         speed: r.get(9)?,
         episode_count: r.get(10)?,
         unplayed_count: r.get(11)?,
@@ -950,21 +951,58 @@ impl Db {
         Ok(())
     }
 
-    /// Adds episodes to Up next (at the top or the end), skipping any already there.
+    /// Puts one episode at the top or the end of Up next, moving it if it is already
+    /// there. One step, so two changes made at the same moment (the player's, another
+    /// PC's, a feed check's) can't undo each other.
+    pub fn queue_put(&self, id: i64, top: bool) -> Result<()> {
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM queue WHERE episode_id = ?1", [id])?;
+        let edge = if top { "COALESCE(MIN(pos), 0) - 1" } else { "COALESCE(MAX(pos), 0) + 1" };
+        tx.execute(
+            &format!(
+                "INSERT INTO queue(episode_id, pos) SELECT ?1, (SELECT {edge} FROM queue)
+                 WHERE EXISTS (SELECT 1 FROM episodes WHERE id = ?1)"
+            ),
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn queue_remove(&self, id: i64) -> Result<()> {
+        self.conn().execute("DELETE FROM queue WHERE episode_id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Adds episodes to Up next (at the top or the end, in the order given), skipping
+    /// any already there.
     pub fn queue_add_many(&self, ids: &[i64], top: bool) -> Result<()> {
-        let mut cur = self.queue_ids()?;
-        let fresh: Vec<i64> = ids.iter().copied().filter(|i| !cur.contains(i)).collect();
-        if fresh.is_empty() {
-            return Ok(());
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        {
+            let (mut low, mut high): (f64, f64) =
+                tx.query_row("SELECT COALESCE(MIN(pos), 0), COALESCE(MAX(pos), 0) FROM queue", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut st = tx.prepare(
+                "INSERT OR IGNORE INTO queue(episode_id, pos) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM episodes WHERE id = ?1)",
+            )?;
+            if top {
+                // The last of them goes in first, just above what is there; the first ends on top.
+                for id in ids.iter().rev() {
+                    if st.execute(params![id, low - 1.0])? > 0 {
+                        low -= 1.0;
+                    }
+                }
+            } else {
+                for id in ids {
+                    if st.execute(params![id, high + 1.0])? > 0 {
+                        high += 1.0;
+                    }
+                }
+            }
         }
-        if top {
-            let mut v = fresh;
-            v.extend(cur);
-            cur = v;
-        } else {
-            cur.extend(fresh);
-        }
-        self.set_queue(&cur)
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn podcast_count(&self) -> Result<i64> {
@@ -1043,6 +1081,48 @@ mod tests {
         // Keep playing never chooses something that was dismissed.
         db.set_dismissed(&[1], true).unwrap();
         assert_eq!(db.next_auto(6).unwrap(), Some(5));
+    }
+
+    #[test]
+    fn up_next_takes_episodes_at_either_end() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (pod, _) = db.add_podcast("https://example.com/a", "A").unwrap();
+        {
+            let c = db.conn();
+            for id in 1..=6_i64 {
+                c.execute(
+                    "INSERT INTO episodes(id, podcast_id, guid, title, pub_date, url, played, first_seen) VALUES (?1, ?2, ?1, 'e', ?1, 'u', 0, ?1)",
+                    rusqlite::params![id, pod],
+                )
+                .unwrap();
+            }
+        }
+        db.set_queue(&[1, 2, 3]).unwrap();
+        // To the top: the episode that was interrupted plays next.
+        db.queue_put(4, true).unwrap();
+        assert_eq!(db.queue_ids().unwrap(), vec![4, 1, 2, 3]);
+        // One already there moves; nothing is queued twice.
+        db.queue_put(2, true).unwrap();
+        assert_eq!(db.queue_ids().unwrap(), vec![2, 4, 1, 3]);
+        db.queue_put(4, false).unwrap();
+        assert_eq!(db.queue_ids().unwrap(), vec![2, 1, 3, 4]);
+        db.queue_remove(1).unwrap();
+        assert_eq!(db.queue_ids().unwrap(), vec![2, 3, 4]);
+        // An episode that is no longer in the library is left out, quietly.
+        db.queue_put(99, true).unwrap();
+        assert_eq!(db.queue_ids().unwrap(), vec![2, 3, 4]);
+        // Several at once keep their order, and skip what is already queued.
+        db.queue_add_many(&[5, 3, 6], true).unwrap();
+        assert_eq!(db.queue_ids().unwrap(), vec![5, 6, 2, 3, 4]);
+        db.queue_remove(5).unwrap();
+        db.queue_remove(6).unwrap();
+        db.queue_add_many(&[5, 2, 6, 99], false).unwrap();
+        assert_eq!(db.queue_ids().unwrap(), vec![2, 3, 4, 5, 6]);
+        // Into an empty queue.
+        db.set_queue(&[]).unwrap();
+        db.queue_put(3, false).unwrap();
+        db.queue_add_many(&[1, 2], true).unwrap();
+        assert_eq!(db.queue_ids().unwrap(), vec![1, 2, 3]);
     }
 
     #[test]

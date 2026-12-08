@@ -1,6 +1,21 @@
 # Changelog
 
-## 0.7.1 (7 December 2026)
+## 0.7.2 (8 December 2026)
+
+### Up next
+
+- **Picking another episode keeps the current one.** The episode you turn away from goes
+  to the top of *Up next* and carries on after the one you picked. A short notice says so.
+- **Not every episode is kept.** It is kept if you had listened for more than five
+  seconds, if it already had a place from earlier, or if it came from Up next; it is not
+  kept if only just picked (a slip of the mouse), marked played, or in its last few
+  seconds.
+- **Next is still a skip.** Pressing N, the Next hotkey, or the in-game Next button does
+  not put the skipped episode back in Up next; it keeps its place under "Pick up where you
+  left off" on *Listen now*.
+- **Up next puts what is playing above the list.** It sits under "Playing now" above
+  "Then", and "Play from the top" keeps the interrupted episode the same way. The waiting
+  estimate now uses each podcast's speed.
 
 ### One library, more than one PC
 
@@ -20,8 +35,48 @@
 - **Switch back at any time** with *Use this PC's own library*. The second PC's own library
   is kept as it was.
 
+### Also added
+
+- **See podcasts whose feed could not be checked.** When some fail, the line under the
+  *Podcasts* heading says how many (for example "5 couldn't be checked last time").
+  Clicking it shows only those, and "Show them all" goes back.
+- **Episode details match the row.** On a PC using another PC's library, details now offer
+  *Keep on this PC* and *Remove from this PC*, like the row. Before, they said "Download",
+  and pressing it could remove the copy kept on this PC.
+
 ### Fixes
 
+- Private feed and episode addresses, carrying the subscriber's key, were written in full
+  to the log file people attach when reporting a problem. Logs and on-screen errors now
+  show only the site ("https://example.com/…"), and existing logs are cleaned on first
+  start.
+- On a second PC, places reached while the main PC is away survive restarts until sent,
+  and cannot go to another library if you switch.
+- A copy kept on this PC remembers places reached while the main PC was in reach, so a
+  laptop taken away straight after listening carries on from there, not an older place.
+- When the main PC turns up at a new address, the second PC checks it is the paired PC
+  first (both PCs need this version to follow a changed address).
+- A kept episode in Up next could fail to start while the main PC was away; it starts now.
+- Downloads: an interrupted download carries on only if the server confirms the same
+  recording, restarting otherwise; one cut short no longer counts as complete.
+- Abandoned part-way downloads are removed after three days, not left outside the space
+  limit.
+- Audiobooks: a book gaining chapters while open plays on into them.
+- Choosing another file's chapter or bookmark in a paused book plays at once; bookmarks
+  after a long pause play from that exact place.
+- Preparing a very long audiobook file no longer slows down.
+- Extending the sleep timer in its last seconds no longer leaves the sound turned down.
+- If Undertone stops unexpectedly after you lowered a game's level from 100%, the game's
+  volume is put back at the next start.
+- "Play next unplayed" on a long serial shown oldest first finds the first unplayed
+  episode.
+- With an episode's details open, keys such as Delete no longer act on the *Inbox* row
+  behind it; the keyboard goes to the details and returns to the row when they close.
+- Adding the first episode to Up next while nothing is loaded enables tray and in-game
+  controls at once.
+- Undo after marking the playing episode played returns to where you actually were.
+- If an episode ends just as you pick another, the one you picked plays, and of two picks
+  in quick succession the last one plays.
 - Subscribing again to a podcast you already follow can no longer remove it if its feed
   fails to load at that moment.
 

@@ -698,6 +698,11 @@ fn analyse(mut reader: Reader, ext: &str, job: &Job, tick: &dyn Fn()) -> Result<
     let mut sent = 0usize;
     let mut last_tick = Instant::now();
     let mut last_pub = 0.0f64;
+    // The loudness so far is worked out from everything heard so far, so it is asked for
+    // less and less often as a long file goes on (every ten seconds of a twenty-hour
+    // book would go over its whole history seven thousand times).
+    let mut loud: Option<f64> = None;
+    let mut loud_due = 30.0f64;
 
     loop {
         if job.cancel.load(Ordering::Relaxed) {
@@ -764,11 +769,15 @@ fn analyse(mut reader: Reader, ext: &str, job: &Job, tick: &dyn Fn()) -> Result<
             let t = m.seconds();
             if t - last_pub >= 10.0 {
                 last_pub = t;
+                if t >= loud_due {
+                    loud = m.loudness();
+                    loud_due = (t * 1.1).max(t + 10.0);
+                }
                 let mut p = job.progress.lock().unwrap();
                 p.up_to = m.hop_time(m.decided) as f64;
                 p.silences.extend_from_slice(&m.silences[sent..]);
                 sent = m.silences.len();
-                p.loudness = if t >= 30.0 { m.loudness() } else { None };
+                p.loudness = loud;
                 p.judged = !is_mp3 || sizes.total >= 400;
                 p.vbr = unindexed || (is_mp3 && sizes.varies());
                 drop(p);

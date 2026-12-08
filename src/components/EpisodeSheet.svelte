@@ -4,7 +4,7 @@
   import { engine, player } from "../lib/engine.svelte";
   import { isDownloaded, playOrPause, queueAdd, setPlayed, toggleDownload, unqueue } from "../lib/actions";
   import { clock, pubDate, remaining, span } from "../lib/format";
-  import { go, ui } from "../lib/store.svelte";
+  import { elsewhere, go, isKept, keeping, ui } from "../lib/store.svelte";
   import Artwork from "./Artwork.svelte";
   import Icon from "./Icon.svelte";
 
@@ -47,7 +47,7 @@
     if (current) {
       engine.seekTo(c.start);
       if (!player.playing) engine.play();
-    } else engine.load(ep, { autoplay: true, at: c.start });
+    } else engine.load(ep, { autoplay: true, at: c.start, keep: true });
   }
 
   // Make timestamps in show notes ("12:34", "1:02:03") jump to that point.
@@ -78,7 +78,7 @@
       e.preventDefault();
       const at = +ts.dataset.t!;
       if (current) engine.seekTo(at);
-      else engine.load(ep, { autoplay: true, at });
+      else engine.load(ep, { autoplay: true, at, keep: true });
       return;
     }
     const a = t.closest("a") as HTMLAnchorElement | null;
@@ -90,14 +90,33 @@
 
   const downloaded = $derived(ep != null && isDownloaded(ep));
   const arriving = $derived(ep == null || downloaded ? null : (ui.progress[ep.id] ?? null));
+  /** On another PC's library the button keeps a copy here, as the one on the row does. */
+  const kept = $derived(ep != null && elsewhere() && isKept("episode", ep.id));
+  const copying = $derived(ep != null && elsewhere() && !kept ? keeping("episode", ep.id) : null);
   function close() {
     ui.sheet = null;
   }
+
+  // While the notes are open the keyboard belongs to them, not to the row behind
+  // (where Delete would dismiss an episode out of sight). Closing hands it back.
+  let sheet = $state<HTMLElement>();
+  let opener: HTMLElement | null = null;
+  $effect(() => {
+    if (ui.sheet == null) return;
+    const had = document.activeElement as HTMLElement | null;
+    if (!sheet?.contains(had)) {
+      opener = had;
+      sheet?.focus();
+    }
+    return () => {
+      if (ui.sheet == null && opener?.isConnected) opener.focus();
+    };
+  });
 </script>
 
 {#if ui.sheet != null}
   <div class="scrim" role="presentation" onclick={close}></div>
-  <aside class="sheet" aria-label="Episode details">
+  <aside class="sheet" aria-label="Episode details" tabindex="-1" bind:this={sheet}>
     <button class="icon-btn close" onclick={close} aria-label="Close"><Icon name="x" /></button>
     {#if ep}
       <header>
@@ -126,10 +145,17 @@
         <button class="btn quiet" onclick={() => setPlayed(ep!, !ep!.played)}>
           <Icon name={ep.played ? "undo" : "check"} size={15} />{ep.played ? "Mark unplayed" : "Mark played"}
         </button>
-        <button class="btn quiet" disabled={arriving != null} onclick={() => toggleDownload(ep!)}>
-          <Icon name={downloaded ? "trash" : "download"} size={15} />
-          {downloaded ? "Remove download" : arriving == null ? "Download" : arriving >= 0 ? `Downloading ${Math.round(arriving * 100)}%` : "Downloading"}
-        </button>
+        {#if elsewhere()}
+          <button class="btn quiet" onclick={() => toggleDownload(ep!)} title={copying != null ? "Stop copying to this PC" : undefined}>
+            <Icon name={kept ? "trash" : copying != null ? "x" : "download"} size={15} />
+            {kept ? "Remove from this PC" : copying != null ? `Copying ${Math.round(copying * 100)}%` : "Keep on this PC"}
+          </button>
+        {:else}
+          <button class="btn quiet" disabled={arriving != null} onclick={() => toggleDownload(ep!)}>
+            <Icon name={downloaded ? "trash" : "download"} size={15} />
+            {downloaded ? "Remove download" : arriving == null ? "Download" : arriving >= 0 ? `Downloading ${Math.round(arriving * 100)}%` : "Downloading"}
+          </button>
+        {/if}
         {#if ep.link}
           <button class="btn quiet" onclick={() => openUrl(ep!.link!)}><Icon name="link" size={15} />Website</button>
         {/if}
@@ -185,6 +211,7 @@
     padding: 28px 32px 40px;
     animation: slide 220ms var(--ease);
     user-select: text;
+    outline: none;
   }
   @keyframes slide {
     from {

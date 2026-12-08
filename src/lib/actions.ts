@@ -41,7 +41,10 @@ export async function unqueue(ep: Episode) {
 
 /** Marks an episode played or unplayed. Marking it played can be undone, to the second it was left at. */
 export async function setPlayed(ep: Episode, played: boolean) {
-  const was = { id: ep.id, position: ep.position, lastPlayedAt: ep.lastPlayedAt };
+  // If it is the one in the player, where the player has got to: the row may have been
+  // listed before it was started, and Undo should come back to here, not to there.
+  const live = !player.book && player.episode?.id === ep.id ? player.position : null;
+  const was = { id: ep.id, position: live ?? ep.position, lastPlayedAt: live != null ? Math.floor(Date.now() / 1000) : ep.lastPlayedAt };
   const queueWas = queueIds();
   await api.setPlayed(ep.id, played);
   ep.played = played;

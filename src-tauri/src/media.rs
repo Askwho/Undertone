@@ -68,6 +68,17 @@ fn same_episode(path: &Path, id: i64) -> bool {
     path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next()) == Some(id.to_string().as_str())
 }
 
+/// Reads a Content-Range header ("bytes 100-199/1000"): where the bytes sent start, and
+/// how long the whole file is if the server says (it may put `*`).
+fn content_range(header: &str) -> Option<(u64, Option<u64>)> {
+    let (span, length) = header.trim().strip_prefix("bytes")?.trim().split_once('/')?;
+    let (first, last) = span.split_once('-')?;
+    let first = first.trim().parse::<u64>().ok()?;
+    let last = last.trim().parse::<u64>().ok()?;
+    let length = length.trim().parse::<u64>().ok();
+    (last >= first && length.is_none_or(|l| last < l)).then_some((first, length))
+}
+
 /// The file extension that suits a piece of audio, from its content type.
 pub fn ext_for_type(content_type: &str) -> &'static str {
     match content_type.split(';').next().unwrap_or("").trim() {
@@ -302,13 +313,15 @@ impl Media {
                     me.evict();
                 }
                 Err(e) => {
-                    log::warn!("download {id} failed: {e:#}");
+                    // Without the episode's address, which can hold a subscriber's key.
+                    let why = crate::logger::sites_only(&format!("{e:#}"));
+                    log::warn!("download {id} failed: {why}");
                     tx.send_modify(|s| {
-                        s.failed = Some(format!("{e:#}"));
+                        s.failed = Some(why.clone());
                         s.ready = true;
                     });
                     me.active.lock().unwrap().remove(&id);
-                    me.notify_failed(id, &format!("{e:#}"));
+                    me.notify_failed(id, &why);
                 }
             }
         });
@@ -316,19 +329,28 @@ impl Media {
     }
 
     async fn run_download(&self, url: &str, part: &Path, final_path: &Path, tx: &watch::Sender<DlState>) -> Result<()> {
-        // A partial file only resumes if it came from the same address.
+        // A partial file only resumes if it came from the same address, and only if the
+        // server can vouch that the recording there is still the same one. Hosts that
+        // put adverts in make a new file whenever they like; the first half of one
+        // joined to the second half of another plays as a jump, or as noise.
         let src_file = part.with_extension("src");
-        let same_source = tokio::fs::read_to_string(&src_file).await.map(|s| s == url).unwrap_or(false);
+        let noted = tokio::fs::read_to_string(&src_file).await.unwrap_or_default();
+        let mut lines = noted.lines();
+        let same_source = lines.next() == Some(url);
+        let vouched = lines.next().filter(|v| !v.is_empty()).map(String::from);
         let mut existing = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
-        if existing > 0 && !same_source {
+        if existing > 0 && !(same_source && vouched.is_some()) {
             let _ = tokio::fs::remove_file(part).await;
             existing = 0;
         }
-        let _ = tokio::fs::write(&src_file, url).await;
         let send = |from: u64| {
             let mut req = self.http.get(url);
             if from > 0 {
                 req = req.header("Range", format!("bytes={from}-"));
+                // "The rest, if it is still this recording; otherwise all of the new one."
+                if let Some(v) = &vouched {
+                    req = req.header("If-Range", v);
+                }
             }
             tokio::time::timeout(Duration::from_secs(30), req.send())
         };
@@ -344,6 +366,17 @@ impl Media {
             return Err(anyhow!("the server returned HTTP {}", status.as_u16()));
         }
         let resumed = status == StatusCode::PARTIAL_CONTENT && existing > 0;
+        // A partial answer says which bytes it is. It must carry on from exactly where
+        // the partial file stops (or, with none, be the file from its start).
+        let range = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(content_range);
+        if status == StatusCode::PARTIAL_CONTENT && range.map(|r| r.0) != Some(existing) {
+            let _ = tokio::fs::remove_file(part).await;
+            let _ = tokio::fs::remove_file(&src_file).await;
+            return Err(anyhow!("the server sent a different part of the file than was asked for"));
+        }
+        // What the server calls this recording, to resume by: an exact tag, else its date.
+        let tag = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty());
+        let voucher = tag("etag").filter(|t| !t.starts_with("W/")).or_else(|| tag("last-modified")).map(String::from);
         let offset = if resumed { existing } else { 0 };
         let accepts = status == StatusCode::PARTIAL_CONTENT
             || resp
@@ -352,20 +385,24 @@ impl Media {
                 .and_then(|v| v.to_str().ok())
                 .map(|v| v.contains("bytes"))
                 .unwrap_or(false);
-        let total = if resumed {
-            resp.headers()
-                .get("content-range")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.rsplit('/').next())
-                .and_then(|t| t.parse().ok())
-        } else {
-            resp.content_length()
-        };
+        // How long the whole file is, so that one cut short is not taken for complete.
+        let total = range.and_then(|r| r.1).or_else(|| resp.content_length().map(|l| offset + l));
         let resolved = resp.url().to_string();
         let mut file = if resumed {
             tokio::fs::OpenOptions::new().append(true).open(part).await?
         } else {
-            tokio::fs::File::create(part).await?
+            // In this order, so that stopping part-way never leaves this recording's
+            // name on what is left of another: the old note goes, then the old bytes,
+            // and only then is the new one noted.
+            let _ = tokio::fs::remove_file(&src_file).await;
+            let file = tokio::fs::File::create(part).await?;
+            if let Some(v) = &voucher {
+                let tmp = part.with_extension("src.tmp");
+                if tokio::fs::write(&tmp, format!("{url}\n{v}")).await.is_ok() {
+                    let _ = tokio::fs::rename(&tmp, &src_file).await;
+                }
+            }
+            file
         };
         tx.send_modify(|s| {
             s.ready = true;
@@ -440,9 +477,31 @@ impl Media {
         }
     }
 
+    /// Removes downloads that stopped part-way and that nothing has come back to for
+    /// three days. They are kept to be carried on with, but they aren't counted
+    /// against the cache's limit, so without this a run of failures fills the disk.
+    fn sweep_partials(&self) {
+        // Held throughout, so that a download can't take one up again as it is removed.
+        let downloading = self.active.lock().unwrap();
+        let active: Vec<&PathBuf> = downloading.values().map(|d| &d.part).collect();
+        let Ok(dir) = std::fs::read_dir(&self.episodes_dir) else { return };
+        for f in dir.flatten() {
+            let p = f.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("part") || active.contains(&&p) {
+                continue;
+            }
+            let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if age.is_some_and(|a| a > Duration::from_secs(3 * 86_400)) {
+                let _ = std::fs::remove_file(&p);
+                let _ = std::fs::remove_file(p.with_extension("src"));
+            }
+        }
+    }
+
     /// Deletes downloads until the cache fits its limit. Queued, in-progress and
     /// currently playing episodes are removed only as a last resort.
     pub fn evict(&self) {
+        self.sweep_partials();
         let limit = *self.cache_limit.lock().unwrap();
         let protect = self.protect.lock().unwrap().clone();
         let Ok(list) = self.db.downloads_for_eviction() else { return };
@@ -833,5 +892,22 @@ async fn serve_file(path: &Path, raw_start: i64, req_end: Option<u64>, mime: &st
     match tokio::task::spawn_blocking(move || read_range(&p, start, end - start + 1)).await {
         Ok(Ok(data)) if !data.is_empty() => partial(mime, start, data, total),
         _ => plain(StatusCode::INTERNAL_SERVER_ERROR, "couldn't read the file"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::content_range;
+
+    #[test]
+    fn a_partial_answer_says_which_bytes_it_is() {
+        assert_eq!(content_range("bytes 100-199/1000"), Some((100, Some(1000))));
+        assert_eq!(content_range(" bytes 0-0/1 "), Some((0, Some(1))));
+        assert_eq!(content_range("bytes 5-9/*"), Some((5, None)));
+        // Not a range of bytes, back to front, or running past the end it gives.
+        assert_eq!(content_range("items 0-4/10"), None);
+        assert_eq!(content_range("bytes 9-5/100"), None);
+        assert_eq!(content_range("bytes 0-100/100"), None);
+        assert_eq!(content_range("bytes */100"), None);
     }
 }

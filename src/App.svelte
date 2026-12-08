@@ -59,6 +59,7 @@
   let awayTimer: ReturnType<typeof setTimeout> | undefined;
   /** The player has done its own restoring at startup. */
   let engineReady = false;
+  let queueReading = 0;
 
   onMount(() => {
     const unsubs: Promise<() => void>[] = [];
@@ -151,7 +152,14 @@
     );
     unsubs.push(
       listen("queue-changed", async () => {
-        ui.queue = await api.queue();
+        // Two changes close together: only the later reading is shown.
+        const reading = ++queueReading;
+        const q = await api.queue().catch(() => null);
+        if (!q || reading !== queueReading) return;
+        ui.queue = q;
+        // The in-game controls and the tray say what is next, and can start it: tell
+        // them now (a paused or empty player reports nothing by itself).
+        if (engineReady) engine.report();
         // Queued episodes may have started downloading ahead of time.
         watchDownloads();
       }),

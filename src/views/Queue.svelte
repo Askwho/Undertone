@@ -1,13 +1,31 @@
 <script lang="ts">
   import { clearQueue } from "../lib/actions";
   import { api } from "../lib/api";
-  import { engine } from "../lib/engine.svelte";
+  import { engine, player } from "../lib/engine.svelte";
   import { span } from "../lib/format";
-  import { ui } from "../lib/store.svelte";
+  import { podcastById, ui } from "../lib/store.svelte";
   import EpisodeRow from "../components/EpisodeRow.svelte";
   import Icon from "../components/Icon.svelte";
 
-  const total = $derived(ui.queue.reduce((t, e) => t + Math.max(0, (e.duration ?? 0) - e.position), 0));
+  /** The speed an episode will play at: its podcast's own, or the usual one. */
+  const speedOf = (podcastId: number) => podcastById(podcastId)?.speed ?? ui.settings?.defaultSpeed ?? 1;
+  /** How long Up next will take to hear, at the speed each podcast plays at. */
+  const total = $derived(ui.queue.reduce((t, e) => t + Math.max(0, (e.duration ?? 0) - e.position) / speedOf(e.podcastId), 0));
+  const sped = $derived(ui.queue.some((e) => speedOf(e.podcastId) !== 1));
+  /** The episode in the player: what Up next follows on from. */
+  const current = $derived(player.book ? null : player.episode);
+
+  /** Up next when the PC whose library this is is out of reach: the episodes kept here, the one playing among them. */
+  const amongThem = $derived(current != null && ui.queue.some((e) => e.id === current.id));
+
+  /**
+   * Plays the first episode waiting, as the library has Up next now (another PC may
+   * have changed it a moment ago). What it interrupts carries on after it.
+   */
+  function playTop() {
+    const now = current?.id;
+    engine.playFound(async () => (await api.queue()).find((e) => e.id !== now));
+  }
 
   async function move(id: number, delta: number) {
     const ids = ui.queue.map((e) => e.id);
@@ -166,16 +184,23 @@
     <div>
       <h1 class="serif">Up next</h1>
       {#if ui.queue.length}
-        <p>{ui.queue.length} {ui.queue.length === 1 ? "episode" : "episodes"}, about {span(total) || "no time"} of listening. Drag to reorder, or press Alt and an arrow key.</p>
+        <p>{ui.queue.length} {ui.queue.length === 1 ? "episode" : "episodes"}, about {span(total) || "no time"} of listening{sped ? " at the speeds you play them" : ""}. Drag to reorder, or press Alt and an arrow key.</p>
       {/if}
     </div>
     {#if ui.queue.length}
       <div class="acts">
-        <button class="btn primary" onclick={() => engine.next()}><Icon name="play" size={14} />Play from the top</button>
+        <button class="btn primary" onclick={playTop}><Icon name="play" size={14} />Play from the top</button>
         <button class="btn quiet" onclick={clearQueue}>Clear</button>
       </div>
     {/if}
   </header>
+  {#if current && !current.played && !amongThem}
+    <section class="now">
+      <h2>Playing now</h2>
+      <EpisodeRow ep={current} />
+    </section>
+    {#if ui.queue.length}<h2>Then</h2>{/if}
+  {/if}
   {#if ui.queue.length}
     <ol bind:this={list} class:sorting={drag != null} class:settling>
       {#each ui.queue as ep, i (ep.id)}
@@ -233,6 +258,19 @@
   .acts {
     display: flex;
     gap: 8px;
+  }
+  h2 {
+    font-size: 15px;
+    font-weight: 650;
+    margin: 0 0 8px 12px;
+    color: var(--text);
+  }
+  /* In line with the rows below, which make room for a drag handle. */
+  .now {
+    margin: 0 0 22px 20px;
+  }
+  .now h2 {
+    margin-left: -8px;
   }
   ol {
     list-style: none;

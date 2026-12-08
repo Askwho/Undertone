@@ -829,23 +829,14 @@ fn queue_changed(app: &AppHandle) {
 
 #[tauri::command]
 async fn queue_add(app: AppHandle, s: State<'_, Arc<App>>, episode_id: i64, next: bool) -> R<Vec<Episode>> {
-    let mut ids = s.db.queue_ids().map_err(err)?;
-    ids.retain(|i| *i != episode_id);
-    if next {
-        ids.insert(0, episode_id);
-    } else {
-        ids.push(episode_id);
-    }
-    s.db.set_queue(&ids).map_err(err)?;
+    s.db.queue_put(episode_id, next).map_err(err)?;
     queue_changed(&app);
     s.db.queue().map_err(err)
 }
 
 #[tauri::command]
 async fn queue_remove(app: AppHandle, s: State<'_, Arc<App>>, episode_id: i64) -> R<Vec<Episode>> {
-    let mut ids = s.db.queue_ids().map_err(err)?;
-    ids.retain(|i| *i != episode_id);
-    s.db.set_queue(&ids).map_err(err)?;
+    s.db.queue_remove(episode_id).map_err(err)?;
     queue_changed(&app);
     s.db.queue().map_err(err)
 }
@@ -902,7 +893,8 @@ async fn subscribe(app: AppHandle, s: State<'_, Arc<App>>, feed_url: String) -> 
     }
     if let Err(e) = feeds::refresh_one(&s.http, &s.db, id, &url, None, None).await {
         let _ = s.db.remove_podcast(id);
-        return Err(format!("Couldn't subscribe: {e:#}"));
+        // (The address was just typed in here, but it may be on a screen being shared.)
+        return Err(logger::sites_only(&format!("Couldn't subscribe: {e:#}")));
     }
     let _ = app.emit("library-changed", ());
     s.db.podcast(id).map_err(err)?.ok_or_else(|| "subscription vanished".into())

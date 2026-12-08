@@ -92,6 +92,27 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+fn sha256_hex(parts: &[&[u8]]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update(p);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Names a pairing without giving its token away, so the host knows which one is asked about.
+fn token_tag(token: &str) -> String {
+    sha256_hex(&[b"undertone-tag\n", token.as_bytes()])[..16].to_string()
+}
+
+/// What only a PC holding the pairing's token can say back to a number picked just now.
+/// A PC found again at a new address has to give this before the token is sent to it.
+fn proof(token: &str, nonce: &str) -> String {
+    let inner = sha256_hex(&[b"undertone-proof\n", token.as_bytes(), b"\n", nonce.as_bytes()]);
+    sha256_hex(&[token.as_bytes(), b"\n", inner.as_bytes()])
+}
+
 // ---------- using another PC's library ----------
 
 /// The PC whose library this one uses. Kept in `remote.json`, apart from the settings,
@@ -141,6 +162,22 @@ pub struct Remote {
     /// in case Undertone is quit before then.
     pending: Mutex<std::collections::HashMap<String, Pending>>,
     pending_file: PathBuf,
+    /// Held while the file of them is written.
+    pending_io: Mutex<()>,
+}
+
+/// A short name for the library a link is with (this PC's own, with none), so that
+/// what is kept for one library is never used for another.
+fn library_of(link: Option<&Link>) -> String {
+    match link {
+        Some(l) => {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            l.token.hash(&mut h);
+            format!("{:x}", h.finish() & 0xffff_ffff)
+        }
+        None => "local".into(),
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -179,6 +216,9 @@ impl Remote {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .no_proxy()
+            // A library PC never sends this one elsewhere. Something that does is not
+            // one: following it would let it answer with another PC's words.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("http client");
         let pending_file = config_dir.join("remote-pending.json");
@@ -190,13 +230,16 @@ impl Remote {
             generation: AtomicU64::new(0),
             pending: Mutex::new(Default::default()),
             pending_file,
+            pending_io: Mutex::new(()),
         };
-        r.set_link(link);
-        // Places that never reached the host last time, if they were for this library.
-        let id = r.library_id();
-        let kept: std::collections::HashMap<String, Pending> =
+        // Places that never reached the host last time: those that were for this
+        // library are still owed to it. (The file is replaced whole, never emptied first.)
+        let waiting: std::collections::HashMap<String, Pending> =
             std::fs::read_to_string(&r.pending_file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        r.pending.lock().unwrap().extend(kept.into_iter().filter(|(_, p)| p.library == id));
+        r.adopt(link);
+        let id = r.library_id();
+        r.pending.lock().unwrap().extend(waiting.into_iter().filter(|(_, p)| p.library == id));
+        r.keep_pending();
         r
     }
 
@@ -212,18 +255,18 @@ impl Remote {
         self.status.lock().unwrap().clone()
     }
 
+    /// Changes which library this PC uses. Places still waiting to be sent were for the
+    /// one before, and go with it.
     fn set_link(&self, link: Option<Link>) {
-        let library_id = match &link {
-            Some(l) => {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                l.token.hash(&mut h);
-                format!("{:x}", h.finish() & 0xffff_ffff)
-            }
-            None => "local".into(),
-        };
+        self.adopt(link);
+        self.pending.lock().unwrap().clear();
+        self.keep_pending();
+    }
+
+    /// Takes up a link (or none: this PC's own library), leaving what is waiting alone.
+    fn adopt(&self, link: Option<Link>) {
         *self.status.lock().unwrap() = Status {
-            library_id,
+            library_id: library_of(link.as_ref()),
             host_name: link.as_ref().map(|l| l.name.clone()),
             host: link.as_ref().map(|l| l.host.clone()),
             connected: link.is_none(),
@@ -231,58 +274,82 @@ impl Remote {
             this_pc: pc_name(),
         };
         *self.link.write().unwrap() = link;
-        self.pending.lock().unwrap().clear();
-        self.keep_pending();
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     fn keep_pending(&self) {
+        // One writer at a time, from reading the list to replacing the file: two at
+        // once could leave the older list on disk.
+        let _writing = self.pending_io.lock().unwrap();
         let p = self.pending.lock().unwrap().clone();
         if p.is_empty() {
             let _ = std::fs::remove_file(&self.pending_file);
         } else if let Ok(s) = serde_json::to_string(&p) {
-            let _ = std::fs::write(&self.pending_file, s);
+            // Whole or not at all: a half-written list would lose every place in it.
+            let tmp = self.pending_file.with_extension("json.tmp");
+            if std::fs::write(&tmp, s).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.pending_file);
+            }
         }
     }
 
     /// Sends the places saved while the host was out of reach, unless the host has had
     /// that episode or book played on since (on itself, or another PC).
     async fn replay(&self, app: &AppHandle) {
-        let mut waiting: Vec<(String, Pending)> = self.pending.lock().unwrap().drain().collect();
+        // The library these are sent to is the one linked now, for every request made
+        // here. If another is switched to meanwhile this stops: its episodes and books
+        // only share numbers with the ones these are about.
+        let Some(link) = self.link() else { return };
+        let generation = self.generation.load(Ordering::SeqCst);
+        let current = || self.generation.load(Ordering::SeqCst) == generation;
+        let library = library_of(Some(&link));
+        // Each stays on the list (and on disk) until the host has it.
+        let mut waiting: Vec<(String, Pending)> =
+            self.pending.lock().unwrap().iter().filter(|(_, p)| p.library == library).map(|(k, p)| (k.clone(), p.clone())).collect();
         if waiting.is_empty() {
             return;
         }
+        // Done with one: off the list, unless a later place was saved for it meanwhile.
+        let settled = |key: &str, at: i64| {
+            let mut m = self.pending.lock().unwrap();
+            if m.get(key).is_some_and(|q| q.at == at) {
+                m.remove(key);
+            }
+        };
         // In the order they were made; each item is compared with the host as it was
         // before any of them, since sending one moves the host's "last played".
         waiting.sort_by_key(|(_, p)| p.at);
         let mut theirs_before: std::collections::HashMap<String, Option<i64>> = Default::default();
         for (key, p) in waiting {
+            if !current() {
+                return;
+            }
             let (ask, id) = held_item(&p.cmd, &p.args);
             let item = format!("{ask}{id}");
             let theirs = match theirs_before.get(&item) {
                 Some(t) => *t,
                 None => {
-                    let current = match self.call(app, ask, &json!({ "id": id })).await {
-                        Ok(v) => v,
-                        Err(_) => {
-                            self.pending.lock().unwrap().entry(key).or_insert(p);
-                            continue;
-                        }
-                    };
-                    let t = current.pointer("/book/lastPlayedAt").or_else(|| current.get("lastPlayedAt")).and_then(Value::as_i64);
+                    let Ok(found) = self.call_on(app, &link, ask, &json!({ "id": id }), false).await else { continue };
+                    let t = found.pointer("/book/lastPlayedAt").or_else(|| found.get("lastPlayedAt")).and_then(Value::as_i64);
                     theirs_before.insert(item, t);
                     t
                 }
             };
+            if !current() {
+                return;
+            }
             if theirs.is_some_and(|t| t >= p.at) {
                 log::info!("not sending an old place for {key}: it has been played on since");
+                settled(&key, p.at);
                 continue;
             }
-            if self.call(app, &p.cmd, &p.args).await.is_err() {
-                self.pending.lock().unwrap().entry(key).or_insert(p);
+            if self.call_on(app, &link, &p.cmd, &p.args, false).await.is_ok() && current() {
+                settled(&key, p.at);
             }
         }
-        self.keep_pending();
+        if current() {
+            self.keep_pending();
+        }
     }
 
     fn save(&self) {
@@ -352,6 +419,12 @@ impl Remote {
     /// Sends one library command to the host.
     pub async fn call(&self, app: &AppHandle, cmd: &str, args: &Value) -> R<Value> {
         let Some(link) = self.link() else { return Err("not using another PC's library".into()) };
+        self.call_on(app, &link, cmd, args, true).await
+    }
+
+    /// Sends one library command to the PC a link is with. With `hold`, a save of your
+    /// place that doesn't get there is kept to send later.
+    async fn call_on(&self, app: &AppHandle, link: &Link, cmd: &str, args: &Value, hold: bool) -> R<Value> {
         // A feed being added, or the directory searched, can take a while.
         let wait = if matches!(cmd, "subscribe" | "search_directory" | "import_opml_text") { 90 } else { 30 };
         let resp = self
@@ -370,8 +443,10 @@ impl Remote {
                 if e.is_connect() {
                     self.note(app, false, Some(msg.clone()));
                 }
-                if let Some(key) = place_key(cmd, args) {
-                    let p = Pending { library: self.library_id(), cmd: cmd.to_string(), args: args.clone(), at: now_secs() };
+                // Kept for the library it was meant for, if that is still the one in use.
+                let library = library_of(Some(link));
+                if let Some(key) = place_key(cmd, args).filter(|_| hold && library == self.library_id()) {
+                    let p = Pending { library, cmd: cmd.to_string(), args: args.clone(), at: now_secs() };
                     self.pending.lock().unwrap().insert(key, p);
                     self.keep_pending();
                 }
@@ -932,14 +1007,20 @@ pub fn start_events(app: &AppHandle) {
             if fails.is_multiple_of(3) {
                 if let Ok(found) = remote_find().await {
                     if let Some(f) = found.iter().find(|f| f.name.eq_ignore_ascii_case(&link.name) && f.host != link.host) {
-                        if live() {
+                        let mut l = link.clone();
+                        l.host = f.host.clone();
+                        l.port = f.port;
+                        // Anything on the network can answer to a name. The token only goes
+                        // to an address that shows it already holds it.
+                        let proven = holds_token(&st.remote.http, &l).await;
+                        if proven && live() {
                             log::info!("{} is now at {}", link.name, f.host);
-                            let mut l = link.clone();
-                            l.host = f.host.clone();
-                            l.port = f.port;
                             *st.remote.link.write().unwrap() = Some(l);
                             st.remote.save();
                             continue;
+                        }
+                        if !proven {
+                            log::warn!("something at {} answers to the name {}, but didn't show it is the paired PC: not used", f.host, link.name);
                         }
                     }
                 }
@@ -948,6 +1029,15 @@ pub fn start_events(app: &AppHandle) {
             wait = (wait * 2).min(30);
         }
     });
+}
+
+/// Whether the PC at this address holds the link's token, asked without sending it.
+async fn holds_token(http: &reqwest::Client, link: &Link) -> bool {
+    let nonce = random_hex(16);
+    let url = format!("{}/hello?n={nonce}&k={}", link.base(), token_tag(&link.token));
+    let Ok(resp) = http.get(url).timeout(Duration::from_secs(6)).send().await else { return false };
+    let Ok(hello) = resp.json::<Value>().await else { return false };
+    hello.get("proof").and_then(Value::as_str).is_some_and(|p| same(p, &proof(&link.token, &nonce)))
 }
 
 /// Reads the host's event stream (server-sent events) until it ends. Returns why.
@@ -1313,11 +1403,25 @@ fn admit(app: &AppHandle, peer: SocketAddr, headers: &HeaderMap) -> Result<Strin
     st.host.check(token).ok_or_else(|| deny(StatusCode::UNAUTHORIZED, "not paired"))
 }
 
-async fn hello(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Response {
+async fn hello(AxState(app): AxState<AppHandle>, ConnectInfo(peer): ConnectInfo<SocketAddr>, uri: Uri) -> Response {
     if !nearby(peer.ip()) {
         return deny(StatusCode::FORBIDDEN, "only PCs on the same network");
     }
-    Json(json!({"name": pc_name(), "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL})).into_response()
+    let mut out = json!({"name": pc_name(), "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL});
+    // A paired PC that has found this one at a new address asks it to show it is the
+    // same PC: `n` is a number it picked, `k` names its pairing.
+    let asked: std::collections::HashMap<String, String> =
+        url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()).into_owned().collect();
+    if let (Some(n), Some(k)) = (asked.get("n"), asked.get("k")) {
+        let st = app.state::<Arc<App>>();
+        if n.len() <= 64 && st.settings().share_library {
+            let devices = st.host.devices.lock().unwrap();
+            if let Some(d) = devices.iter().find(|d| same(&token_tag(&d.token), k)) {
+                out["proof"] = json!(proof(&d.token, n));
+            }
+        }
+    }
+    Json(out).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1528,6 +1632,20 @@ mod tests {
         assert_eq!(host_and_port("http://laptop:47810/"), ("laptop".into(), 47810));
         assert_eq!(host_and_port("[fe80::1]:47810"), ("fe80::1".into(), 47810));
         assert_eq!(host_and_port("fe80::1"), ("fe80::1".into(), port()));
+    }
+
+    #[test]
+    fn only_the_token_holder_can_answer() {
+        let (token, other) = (random_hex(32), random_hex(32));
+        let nonce = random_hex(16);
+        assert_eq!(proof(&token, &nonce), proof(&token, &nonce));
+        assert_ne!(proof(&token, &nonce), proof(&other, &nonce));
+        assert_ne!(proof(&token, &nonce), proof(&token, &random_hex(16)));
+        assert_eq!(proof(&token, &nonce).len(), 64);
+        // The tag names the pairing and says nothing a request can be made with.
+        assert_eq!(token_tag(&token).len(), 16);
+        assert_ne!(token_tag(&token), token_tag(&other));
+        assert!(!token.contains(&token_tag(&token)));
     }
 
     #[test]

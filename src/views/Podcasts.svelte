@@ -20,19 +20,24 @@
         label: "Play the latest episode",
         icon: "play",
         disabled: !p.episodeCount,
-        run: async () => {
-          const [ep] = await api.podcastEpisodes(p.id, false, false, 0, 1);
-          if (ep) engine.playEpisode(ep.id);
-        },
+        run: () => engine.playFound(async () => (await api.podcastEpisodes(p.id, false, false, 0, 1))[0]),
       },
       "sep",
       { label: "Check for new episodes", icon: "refresh", run: () => api.refresh(p.id).then(() => notify(`Checking ${p.title}`)) },
     ]);
   }
 
+  /** Feeds whose last check failed: a feed that has moved or died is otherwise silent. */
+  const failing = $derived(ui.podcasts.filter((p) => p.lastError).length);
+  let onlyFailing = $state(false);
+  $effect(() => {
+    if (!failing) onlyFailing = false;
+  });
+
   const shown = $derived.by(() => {
     const f = filter.trim().toLowerCase();
     let list = f ? ui.podcasts.filter((p) => p.title.toLowerCase().includes(f) || p.author.toLowerCase().includes(f)) : ui.podcasts;
+    if (onlyFailing) list = list.filter((p) => p.lastError);
     if (sort === "recent") list = [...list].sort((a, b) => (b.latestPub ?? 0) - (a.latestPub ?? 0));
     else list = [...list].sort((a, b) => a.title.replace(/^(the|a|an)\s+/i, "").localeCompare(b.title.replace(/^(the|a|an)\s+/i, ""), undefined, { sensitivity: "base" }));
     return list;
@@ -43,7 +48,13 @@
   <header>
     <div>
       <h1 class="serif">Podcasts</h1>
-      <p>{ui.podcasts.length.toLocaleString()} followed</p>
+      <p>
+        {ui.podcasts.length.toLocaleString()} followed{#if failing}.
+          <button class="failing" aria-pressed={onlyFailing} onclick={() => (onlyFailing = !onlyFailing)}>
+            {onlyFailing ? "Show them all" : `${failing.toLocaleString()} couldn't be checked last time`}
+          </button>
+        {/if}
+      </p>
     </div>
     <div class="tools">
       <input class="field" placeholder="Filter podcasts" bind:value={filter} />
@@ -62,7 +73,7 @@
           {#if p.recentUnplayed > 0}
             <span class="count num" title="{p.recentUnplayed} unplayed from the last month">{p.recentUnplayed > 99 ? "99+" : p.recentUnplayed}</span>
           {/if}
-          {#if p.lastError && !p.episodeCount}
+          {#if p.lastError && (onlyFailing || !p.episodeCount)}
             <span class="warn" title={p.lastError}>!</span>
           {/if}
         </div>
@@ -97,6 +108,14 @@
   header p {
     margin: 4px 0 0;
     color: var(--muted);
+  }
+  .failing {
+    color: var(--danger);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .failing:hover {
+    color: var(--text);
   }
   .tools {
     display: flex;

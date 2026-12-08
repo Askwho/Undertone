@@ -110,8 +110,13 @@
   }
   /** Plays the first unplayed episode in the order shown: the newest, or for a serial the earliest. */
   async function playFirst() {
-    const ep = eps.find((e) => !e.played) ?? eps[0];
-    if (ep) engine.playEpisode(ep.id);
+    // Asked of the library, not of the page: in a long serial the first unplayed
+    // episode can be hundreds of rows below what has been loaded.
+    await engine.playFound(async () => {
+      const [unplayed] = await api.podcastEpisodes(id, true, oldestFirst, 0, 1).catch(() => []);
+      const ep = unplayed ?? eps[0];
+      return ep ? api.episode(ep.id) : null;
+    });
   }
 </script>
 
