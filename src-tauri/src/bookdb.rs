@@ -50,6 +50,10 @@ pub struct Book {
     pub chapter_count: i64,
     /// Its files weren't there at the last scan (a drive unplugged, a folder moved).
     pub missing: bool,
+    /// Its files are on another PC (`folder` is that PC's name), played from there.
+    pub elsewhere: bool,
+    /// From another PC, with a copy of every file kept here.
+    pub kept: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -118,7 +122,9 @@ fn book_cols() -> String {
          b.speed, b.trim, b.loudness, {HIDDEN}, \
          CASE WHEN b.visibility = 'auto' AND b.auto_hidden = 1 THEN b.hidden_reason END, \
          (SELECT COUNT(*) FROM book_files f WHERE f.book_id = b.id), \
-         (SELECT COUNT(*) FROM book_chapters c WHERE c.book_id = b.id), b.missing, b.thread, b.year, b.work"
+         (SELECT COUNT(*) FROM book_chapters c WHERE c.book_id = b.id), b.missing, b.thread, b.year, b.work, \
+         b.holder IS NOT NULL, \
+         b.holder IS NOT NULL AND NOT EXISTS(SELECT 1 FROM book_files f WHERE f.book_id = b.id AND f.path LIKE 'peer:%')"
     )
 }
 
@@ -153,6 +159,8 @@ fn book_row(r: &Row) -> rusqlite::Result<Book> {
         thread: r.get(24)?,
         year: r.get(25)?,
         work: r.get(26)?,
+        elsewhere: r.get::<_, i64>(27)? != 0,
+        kept: r.get::<_, i64>(28)? != 0,
     })
 }
 
@@ -348,7 +356,7 @@ impl Db {
                 "SELECT id, key, title, duration,
                    (position > 0 OR finished = 1 OR last_played_at IS NOT NULL OR visibility != 'auto'
                     OR EXISTS(SELECT 1 FROM bookmarks m WHERE m.book_id = books.id))
-                 FROM books",
+                 FROM books WHERE holder IS NULL",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
             .collect::<Result<_, _>>()?;

@@ -4,7 +4,7 @@
   import { engine, player } from "../lib/engine.svelte";
   import { isDownloaded, playOrPause, queueAdd, setPlayed, toggleDownload, unqueue } from "../lib/actions";
   import { clock, pubDate, remaining, span } from "../lib/format";
-  import { elsewhere, go, isKept, keeping, ui } from "../lib/store.svelte";
+  import { go, ui } from "../lib/store.svelte";
   import Artwork from "./Artwork.svelte";
   import Icon from "./Icon.svelte";
 
@@ -90,9 +90,6 @@
 
   const downloaded = $derived(ep != null && isDownloaded(ep));
   const arriving = $derived(ep == null || downloaded ? null : (ui.progress[ep.id] ?? null));
-  /** On another PC's library the button keeps a copy here, as the one on the row does. */
-  const kept = $derived(ep != null && elsewhere() && isKept("episode", ep.id));
-  const copying = $derived(ep != null && elsewhere() && !kept ? keeping("episode", ep.id) : null);
   function close() {
     ui.sheet = null;
   }
@@ -145,17 +142,10 @@
         <button class="btn quiet" onclick={() => setPlayed(ep!, !ep!.played)}>
           <Icon name={ep.played ? "undo" : "check"} size={15} />{ep.played ? "Mark unplayed" : "Mark played"}
         </button>
-        {#if elsewhere()}
-          <button class="btn quiet" onclick={() => toggleDownload(ep!)} title={copying != null ? "Stop copying to this PC" : undefined}>
-            <Icon name={kept ? "trash" : copying != null ? "x" : "download"} size={15} />
-            {kept ? "Remove from this PC" : copying != null ? `Copying ${Math.round(copying * 100)}%` : "Keep on this PC"}
-          </button>
-        {:else}
-          <button class="btn quiet" disabled={arriving != null} onclick={() => toggleDownload(ep!)}>
-            <Icon name={downloaded ? "trash" : "download"} size={15} />
-            {downloaded ? "Remove download" : arriving == null ? "Download" : arriving >= 0 ? `Downloading ${Math.round(arriving * 100)}%` : "Downloading"}
-          </button>
-        {/if}
+        <button class="btn quiet" disabled={arriving != null} onclick={() => toggleDownload(ep!)}>
+          <Icon name={downloaded ? "trash" : "download"} size={15} />
+          {downloaded ? "Remove download" : arriving == null ? "Download" : arriving >= 0 ? `Downloading ${Math.round(arriving * 100)}%` : "Downloading"}
+        </button>
         {#if ep.link}
           <button class="btn quiet" onclick={() => openUrl(ep!.link!)}><Icon name="link" size={15} />Website</button>
         {/if}

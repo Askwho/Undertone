@@ -3,7 +3,7 @@
   import { dismiss, episodeMenu, isDownloaded, isQueued, playOrPause, putBack, queueAdd, setPlayed, toggleDownload, unqueue } from "../lib/actions";
   import { player } from "../lib/engine.svelte";
   import { pubDate, remaining, span } from "../lib/format";
-  import { elsewhere, isKept, keeping, openMenu, ui } from "../lib/store.svelte";
+  import { openMenu, ui } from "../lib/store.svelte";
   import Artwork from "./Artwork.svelte";
   import Icon from "./Icon.svelte";
 
@@ -35,9 +35,6 @@
   const downloaded = $derived(isDownloaded(ep));
   /** How much of a download has arrived: 0 to 1, -1 when the size isn't known, null when none is under way. */
   const arriving = $derived(downloaded ? null : (ui.progress[ep.id] ?? null));
-  /** A copy is kept on this PC (from another PC's library), or is being made. */
-  const kept = $derived(elsewhere() && isKept("episode", ep.id));
-  const copying = $derived(elsewhere() && !kept ? keeping("episode", ep.id) : null);
 
   /** Runs an action from a button inside the row without also opening the notes. */
   const act = (fn: () => void) => (e: MouseEvent) => {
@@ -90,16 +87,8 @@
         <span>{span(dur)}</span>
       {/if}
       {#if ep.played}<span class="tag">Played</span>{/if}
-      {#if kept}
-        <span class="tag dl" title="A copy is kept on this PC: it plays even when {ui.library.hostName} can't be reached">On this PC</span>
-      {:else if copying != null}
-        <span class="tag dl arriving num">Copying {Math.round(copying * 100)}%</span>
-      {:else if downloaded}
-        {#if elsewhere()}
-          <span class="tag dl" title="Downloaded on {ui.library.hostName}">On {ui.library.hostName}</span>
-        {:else}
-          <span class="tag dl" title="Downloaded: plays without a connection">Offline</span>
-        {/if}
+      {#if downloaded}
+        <span class="tag dl" title="Downloaded: plays without a connection">Offline</span>
       {:else if arriving != null}
         <span class="tag dl arriving num">{arriving >= 0 ? `Downloading ${Math.round(arriving * 100)}%` : "Downloading"}</span>
       {/if}
@@ -123,24 +112,14 @@
       <button class="icon-btn" title={ep.played ? "Mark as unplayed" : "Mark as played"} onclick={act(() => setPlayed(ep, !ep.played))}>
         <Icon name={ep.played ? "undo" : "check"} size={16} />
       </button>
-      {#if elsewhere()}
-        <button
-          class="icon-btn"
-          title={kept ? "Remove from this PC" : copying != null ? "Stop copying to this PC" : "Keep on this PC"}
-          onclick={act(() => toggleDownload(ep))}
-        >
-          <Icon name={kept ? "trash" : copying != null ? "x" : "download"} size={16} />
-        </button>
-      {:else}
-        <button
-          class="icon-btn"
-          title={downloaded ? "Remove download" : arriving != null ? "Downloading" : "Download"}
-          disabled={arriving != null}
-          onclick={act(() => toggleDownload(ep))}
-        >
-          <Icon name={downloaded ? "trash" : "download"} size={16} />
-        </button>
-      {/if}
+      <button
+        class="icon-btn"
+        title={downloaded ? "Remove download" : arriving != null ? "Downloading" : "Download"}
+        disabled={arriving != null}
+        onclick={act(() => toggleDownload(ep))}
+      >
+        <Icon name={downloaded ? "trash" : "download"} size={16} />
+      </button>
     {/if}
     <button class="icon-btn" title="More" aria-label="More actions" onclick={(e) => openMenu(e, menu())}>
       <Icon name="more" size={16} />

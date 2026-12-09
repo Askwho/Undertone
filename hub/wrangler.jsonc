@@ -1,0 +1,12 @@
+{
+  // The Undertone hub. Deploy with `npx wrangler deploy` (it fits Cloudflare's free plan).
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "undertone-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-11-01",
+  "durable_objects": {
+    "bindings": [{ "name": "GROUPS", "class_name": "Group" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Group"] }],
+  "observability": { "enabled": true }
+}

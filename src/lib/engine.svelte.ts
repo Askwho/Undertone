@@ -4,7 +4,6 @@
 import { listen } from "@tauri-apps/api/event";
 import {
   api,
-  library,
   mediaUrl,
   type Analysis,
   type Book,
@@ -307,8 +306,11 @@ class Engine {
       player.playing = false;
       player.buffering = false;
       this.skipping = false;
-      player.error = player.book
-        ? "This part of the book couldn't be opened. Its file may have moved or changed: rescan from Audiobooks, then press play."
+      const b = player.book?.book;
+      player.error = b
+        ? b.elsewhere && !b.kept
+          ? `This book is on ${b.folder}, which can't be reached just now. Press play to try again, or keep a copy on this PC to play it while ${b.folder} is off.`
+          : "This part of the book couldn't be opened. Its file may have moved or changed: rescan from Audiobooks, then press play."
         : code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
           ? "This episode couldn't be opened. The host may be down, or the file format isn't supported."
           : "Playback stopped because the episode couldn't be downloaded. Check your connection and press play to try again.";
@@ -709,7 +711,6 @@ class Engine {
       bookOffset: d ? player.position : 0,
       swapKind: other?.kind ?? null,
       swapTitle: other?.title ?? null,
-      library: library.libraryId,
     };
   }
 
@@ -1280,6 +1281,22 @@ class Engine {
     return false;
   }
 
+  /**
+   * Another PC has put something else in its player. A paused one here takes it up, so
+   * pressing play carries on with whatever was listened to last, wherever that was.
+   */
+  private async followDeck() {
+    if (player.playing || this.switching) return;
+    if (Date.now() - this.lastSave < 4000 || Date.now() - this.seekedAt < 4000) return;
+    const last = await api.resumeState().catch(() => null);
+    if (!last || player.playing || this.switching) return;
+    const d = player.book;
+    const here = d ? { kind: "book", id: d.book.id } : player.episode ? { kind: "podcast", id: player.episode.id } : null;
+    const there = last.active === "book" ? last.bookId : last.active === "podcast" ? last.episodeId : null;
+    if (there == null || (here && here.kind === last.active && here.id === there)) return;
+    await this.restore();
+  }
+
   /** Moves within the file in the player without counting it as the listener's seek. */
   private moveTo(at: number) {
     player.position = at;
@@ -1707,10 +1724,8 @@ class Engine {
     });
     // The audiobook folders were read again: the book in the player may have grown.
     await listen("books-changed", () => this.refreshBook());
-    // Back in touch with the PC whose library this is: what was missed meanwhile.
-    await listen<{ connected: boolean }>("remote-status", (e) => {
-      if (e.payload.connected && player.episode) this.refreshAnalysis();
-    });
+    // Another PC has put something else in its player.
+    await listen("deck-changed", () => this.followDeck());
     await listen("audio-device-changed", () => {
       if (player.playing && ui.settings?.pauseOnDeviceChange) {
         this.pause();

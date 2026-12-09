@@ -30,7 +30,8 @@ signing key. Builds you make yourself don't need signing: use `--no-bundle`, or 
 
 ```
 npm run check                      # type-check the window
-cd src-tauri && cargo test         # the analyser, the MP4 repackaging, the audiobook scanner and shelf
+cd src-tauri && cargo test         # the analyser, the MP4 repackaging, the audiobook scanner and shelf, keeping in step
+cd hub && npx wrangler dev         # then, in another terminal, `npm test` in hub/: the hub
 ```
 
 Pushes to `main` and pull requests run `npm run check`, `npm run build` and `cargo test`
@@ -63,16 +64,22 @@ copies refuse updates signed with any other key.
 - `mp4.rs`: repackages variable-bitrate MP3s as MP4 so seeking is exact.
 - `books.rs`, `bookdb.rs`, `probe.rs`, `catalog.rs`: the audiobook scanner, shelves and
   series catalogue (`src-tauri/catalog.json`).
-- `remote.rs`: one library used from several PCs. A PC sharing its library runs a small
-  HTTP server (port 47810) and answers UDP broadcasts from PCs looking for it (47811).
-  The window reaches the library only through `lib_call`, which runs the command here
-  (`dispatch`) or sends it to the PC whose library is in use. The `media://` and
-  `thumb://` protocols are forwarded the same way, and the host's library events are
-  relayed back over server-sent events.
-- `kept.rs`: copies kept on a PC of episodes and books from another PC's library. The
-  protocols play a kept copy before asking the host, and while the host can't be reached
-  `lib_call` is answered from the details kept with each copy (places are held and sent
-  later).
+- `sync.rs`, `syncdb.rs`: PCs in step. Every PC keeps its own whole library. What is
+  shared (subscriptions, places, played and dismissed, Up next, the deck, totals, book
+  options and bookmarks, and each PC's details) is a set of records keyed by names that
+  mean the same on every PC (a feed's address and an episode's guid, a book's PC and its
+  id there), each stamped with a hybrid logical clock; the newest stamp wins. `syncdb.rs`
+  turns changes into records and records into changes (the `sync` table, one row per key),
+  and mirrors the shelves of the other PCs (`books.holder`). `sync.rs` moves the records:
+  directly between PCs over HTTP (port 47810, found by UDP broadcast on 47811, by
+  addresses each PC publishes, or by an internet address), with server-sent events so two
+  PCs on together move in lockstep; and through the hub (`hub/`), sealed with
+  XChaCha20-Poly1305 under a key derived from the circle's secret. It also serves this PC's
+  audiobook files, covers and analysis to the others, and keeps copies of theirs.
+- `libcall.rs`: the window's one way into the library. `lib_call` runs a command
+  (`dispatch`) and then records what it changed for the other PCs.
+- `hub/`: the Cloudflare Worker that holds sealed records for PCs that are off (see
+  `hub/README.md`).
 - `smtc.rs`: Windows media controls.
 - `overlay.rs`: the in-game controls window.
 - `src/`: the window (`App.svelte`, `views/`), the in-game controls (`Overlay.svelte`),
@@ -117,7 +124,10 @@ catalogue are welcome as pull requests.
   `npx tauri build --no-bundle --config "{\"identifier\":\"com.undertone.player.dev\"}" -- --profile fast`.
   It keeps its data under `com.undertone.player.dev` and runs alongside the real one.
   Start it with `UNDERTONE_NO_MEDIA_KEYS=1` set, or it takes the keyboard's media keys
-  from the real one.
+  from the real one. To try PCs in step on one machine, build a second copy as
+  `com.undertone.player.dev2` and give each its own `UNDERTONE_PORT` and
+  `UNDERTONE_DISCOVERY_PORT` (say 47820/47821 and 47830/47831), `UNDERTONE_PC_NAME`, and
+  debugging port; pair them by typing `127.0.0.1:47820`.
 - **Testing audio analysis and repackaging.** Set `UNDERTONE_TEST_AUDIO` to a `;`-separated
   list of files and run `cargo test --lib analyse_files -- --nocapture` to print what the
   analyser hears in each. Set `UNDERTONE_TEST_MP3` to an MP3 path and run

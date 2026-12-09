@@ -634,19 +634,6 @@ impl Media {
         self.serve_remuxed(path, raw_start, req_end).await
     }
 
-    /// Serves any file on this PC for the player (a copy kept from another PC's library):
-    /// as it is, or repackaged as an MP4 the way `serve` does for an episode.
-    pub async fn serve_path(&self, path: PathBuf, range: Option<&str>, repackaged: bool) -> Resp {
-        let Some((raw_start, req_end)) = parse_range(range) else {
-            return plain(StatusCode::RANGE_NOT_SATISFIABLE, "bad range");
-        };
-        if repackaged {
-            return self.serve_remuxed(path, raw_start, req_end).await;
-        }
-        let mime = mime_for(&path.to_string_lossy(), None);
-        serve_file(&path, raw_start, req_end, &mime).await
-    }
-
     /// Serves a picture from a file on this PC.
     pub async fn serve_image(&self, path: &Path) -> Option<Resp> {
         tokio::fs::read(path).await.ok().map(image_resp)

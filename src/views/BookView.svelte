@@ -5,7 +5,7 @@
   import { api, type BookDetail, type Bookmark, type TrimLevel } from "../lib/api";
   import { engine, now, player } from "../lib/engine.svelte";
   import { clock, plural, span, speedLabel } from "../lib/format";
-  import { elsewhere, go, isKept, keeping, notify, openMenuBelow, shownBooks, toggleKept, ui } from "../lib/store.svelte";
+  import { go, isKept, keeping, notify, openMenuBelow, shownBooks, toggleKept, ui } from "../lib/store.svelte";
   import BookCover from "../components/BookCover.svelte";
   import Icon from "../components/Icon.svelte";
 
@@ -148,21 +148,21 @@
           <button class="btn" class:on={optionsOpen} onclick={() => (optionsOpen = !optionsOpen)} aria-expanded={optionsOpen}>
             <Icon name="sliders" size={15} />Playback{#if custom}<i class="customdot" title="This book has its own settings"></i>{/if}
           </button>
-          {#if elsewhere()}
-            {@const kept = isKept("book", book.id)}
-            {@const copying = keeping("book", book.id)}
+          {#if book.elsewhere}
+            {@const kept = isKept(book)}
+            {@const copying = keeping(book.id)}
             <button
               class="btn"
               class:on={kept}
-              onclick={() => toggleKept("book", book.id, book.title)}
+              onclick={() => toggleKept(book)}
               title={kept
-                ? `A copy is kept on this PC, so it plays even when ${ui.library.hostName} can't be reached. Click to remove it.`
+                ? `A copy is kept on this PC, so it plays even when ${book.folder} is off. Click to remove it.`
                 : copying != null
                   ? "Click to stop copying"
-                  : `Copy it to this PC, to play when ${ui.library.hostName} can't be reached`}
+                  : `Its files are on ${book.folder}, and it plays from there. Copy it to this PC, to play when ${book.folder} is off.`}
             >
               <Icon name={kept ? "check" : copying != null ? "x" : "download"} size={15} />
-              <span class="num">{kept ? "On this PC" : copying != null ? `Copying ${Math.round(copying * 100)}%` : "Keep on this PC"}</span>
+              <span class="num">{kept ? "On this PC" : copying != null ? `Copying ${Math.round(copying * 100)}%` : `On ${book.folder}`}</span>
             </button>
           {/if}
           <button class="btn" onclick={(e) => openMenuBelow(e, bookMenu(book, { onPage: true }))} aria-label="More actions" title="More"><Icon name="more" size={16} /></button>

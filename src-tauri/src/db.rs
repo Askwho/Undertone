@@ -64,6 +64,7 @@ pub struct Episode {
 }
 
 /// Feed-level metadata parsed from RSS.
+#[derive(Default)]
 pub struct FeedMeta {
     pub title: String,
     pub author: String,
@@ -72,6 +73,7 @@ pub struct FeedMeta {
     pub link: Option<String>,
 }
 
+#[derive(Default)]
 pub struct NewEpisode {
     pub guid: String,
     pub title: String,
@@ -283,6 +285,30 @@ fn migrate(conn: &Connection) -> Result<()> {
              ALTER TABLE books ADD COLUMN year INTEGER;
              ALTER TABLE books ADD COLUMN work TEXT NOT NULL DEFAULT '';
              PRAGMA user_version = 4;
+             COMMIT;",
+        )?;
+    }
+    if version < 5 {
+        // PCs in step with each other (sync.rs, syncdb.rs). `sync` holds the latest
+        // record of everything worth sharing, from this PC or another, in the order it
+        // arrived here (`seq`); `sync_cursor` how far each other PC (or the hub) has got.
+        // Books whose files are on another PC are mirrored here: `holder` is that PC
+        // (NULL for this PC's own), `holder_id` the book's id there, and each file's
+        // `remote_id` its id there.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE sync(
+               key TEXT PRIMARY KEY, scope TEXT, value TEXT NOT NULL,
+               hlc TEXT NOT NULL, seq INTEGER NOT NULL, via TEXT);
+             CREATE INDEX sync_seq ON sync(seq);
+             CREATE INDEX sync_scope ON sync(scope);
+             CREATE TABLE sync_cursor(peer TEXT PRIMARY KEY, recv INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0);
+             ALTER TABLE books ADD COLUMN holder TEXT;
+             ALTER TABLE books ADD COLUMN holder_id INTEGER;
+             CREATE INDEX books_holder ON books(holder, holder_id);
+             ALTER TABLE book_files ADD COLUMN remote_id INTEGER;
+             ALTER TABLE bookmarks ADD COLUMN uid TEXT;
+             PRAGMA user_version = 5;
              COMMIT;",
         )?;
     }
@@ -536,14 +562,15 @@ impl Db {
             }
         }
         // Rows inserted by this call have ids above anything that existed before it.
-        // A podcast's first fetch fills in its back catalogue; that isn't "new".
-        let fresh: Vec<i64> = if before == 0 {
-            Vec::new()
-        } else {
+        let inserted: Vec<i64> = {
             let mut st = tx.prepare("SELECT id FROM episodes WHERE podcast_id = ?1 AND id > ?2 ORDER BY pub_date, id")?;
             let v = st.query_map(params![podcast_id, last_id], |r| r.get(0))?.collect::<Result<Vec<_>, _>>()?;
             v
         };
+        // Another PC may already have listened to them, or put them in Up next.
+        crate::syncdb::apply_new_episodes(&tx, podcast_id, &inserted)?;
+        // A podcast's first fetch fills in its back catalogue; that isn't "new".
+        let fresh = if before == 0 { Vec::new() } else { inserted };
         tx.commit()?;
         Ok(fresh)
     }

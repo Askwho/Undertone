@@ -1,0 +1,18 @@
+{
+  "name": "undertone-hub",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Where Undertone PCs in step with each other leave sealed records for each other",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "tsc --noEmit",
+    "test": "node test/hub.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251201.0",
+    "typescript": "^5.9.0",
+    "wrangler": "^4.50.0"
+  }
+}

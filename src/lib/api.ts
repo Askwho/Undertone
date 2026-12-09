@@ -111,6 +111,10 @@ export interface Book {
   fileCount: number;
   chapterCount: number;
   missing: boolean;
+  /** Its files are on another PC (`folder` is that PC's name), and play from there. */
+  elsewhere: boolean;
+  /** On another PC, with a copy of every file kept on this one. */
+  kept: boolean;
 }
 
 export interface BookFile {
@@ -213,8 +217,6 @@ export interface Settings {
   returnToBook: boolean;
   /** Look for a new version of Undertone at launch and every few hours. */
   checkUpdates: boolean;
-  /** Let PCs paired with this one use its library over the network. */
-  shareLibrary: boolean;
 }
 
 export interface UpdateInfo {
@@ -284,8 +286,6 @@ export interface PlayerState {
   /** What switching would go to, and its title. */
   swapKind: "book" | "podcast" | null;
   swapTitle: string | null;
-  /** The library the ids belong to. */
-  library: string | null;
 }
 
 /** An episode's state before it was marked played, so that can be undone. */
@@ -328,40 +328,12 @@ export type PlayerCommand =
   /** Move to the next (1) or previous (-1) chapter. */
   | { type: "chapterBy"; value: 1 | -1 };
 
-/** What is known about the library in use: this PC's own, or another PC's on the network. */
-export interface LibraryStatus {
-  /** Changes whenever the library in use does; sent with every call (see `lib`). */
-  libraryId: string;
-  /** The PC whose library is in use, or null for this PC's own. */
-  hostName: string | null;
-  host: string | null;
-  /** That PC is answering. */
-  connected: boolean;
-  error: string | null;
-  thisPc: string;
-}
-
-/** The library this window was loaded with. Set by `initLibrary` before anything else. */
-export let library: LibraryStatus = { libraryId: "local", hostName: null, host: null, connected: true, error: null, thisPc: "" };
-
-export async function initLibrary(): Promise<LibraryStatus> {
-  library = await invoke<LibraryStatus>("remote_status");
-  return library;
-}
-
-/**
- * A library command: run on this PC, or on the PC whose library is in use. Carries the
- * library id, so a call made for one library is refused once another is in use.
- */
+/** A library command, run against this PC's library (and recorded for the PCs in step with it). */
 function lib<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
-  return invoke<T>("lib_call", { cmd, args, library: library.libraryId });
+  return invoke<T>("lib_call", { cmd, args });
 }
 
-/** Pictures and files are kept apart per library, so ids from one never show another's. */
-const tag = (extra: string[] = []) => {
-  const q = [`lib=${encodeURIComponent(library.libraryId)}`, ...extra];
-  return "?" + q.join("&");
-};
+const tag = (extra: string[] = []) => (extra.length ? "?" + extra.join("&") : "");
 /** `repackaged` asks for the MP4 form of a finished MP3 download, which seeks exactly. */
 export const mediaUrl = (episodeId: number, repackaged = false) =>
   convertFileSrc(String(episodeId), "media") + tag(repackaged ? ["fmt=mp4"] : []);
@@ -370,26 +342,50 @@ export const artUrl = (podcastId: number, attempt = 0) => convertFileSrc(String(
 /** A book's cover; `big` for its own page. */
 export const coverUrl = (bookId: number, big = false) => convertFileSrc(`b${bookId}`, "thumb") + tag(big ? ["big"] : []);
 
-/** This PC sharing its library. */
-export interface Sharing {
-  on: boolean;
-  running: boolean;
-  error: string | null;
+/** Another PC in step with this one, as far as this one knows. */
+export interface PeerPc {
+  id: string;
   name: string;
-  port: number;
-  addresses: string[];
-  devices: { id: string; name: string; pairedAt: number; lastSeen: number | null }[];
-  code: string | null;
-  codeLeft: number | null;
+  /** In touch right now. */
+  connected: boolean;
+  /** "home" or "internet", while connected. */
+  via: "home" | "internet" | null;
+  /** When the two last exchanged what they had (ms). */
+  last: number | null;
+  error: string | null;
+  /** Audiobooks on that PC. */
+  books: number;
+  version: string;
 }
 
-/** A PC on the network that is sharing its library. */
+/** Keeping in step with other PCs. */
+export interface SyncInfo {
+  on: boolean;
+  thisPc: string;
+  device: string;
+  peers: PeerPc[];
+  /** The hub that holds what changed while PCs are off. */
+  hub: { url: string | null; ok: boolean; last: number | null; error: string | null };
+  /** This PC's internet address, if it has one. */
+  url: string | null;
+  addresses: string[];
+  port: number;
+  listening: boolean;
+  listenError: string | null;
+  code: string | null;
+  codeLeft: number | null;
+  /** Moving over from 0.7's sharing, from this PC. */
+  movingFrom: string | null;
+}
+
+/** A PC that answered on the home network. */
 export interface FoundPc {
   name: string;
   host: string;
   port: number;
   version: string;
   protocol: number;
+  device: string;
 }
 
 export const api = {
@@ -475,15 +471,18 @@ export const api = {
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (on: boolean) => invoke<void>("set_autostart", { on }),
   cacheInfo: () => invoke<{ bytes: number; files: number; folder: string }>("cache_info"),
-  // Sharing this PC's library, and using another PC's.
-  libraryStatus: () => invoke<LibraryStatus>("remote_status"),
-  findPcs: () => invoke<FoundPc[]>("remote_find"),
-  pair: (host: string, code: string, copySettings: boolean) => invoke<LibraryStatus>("remote_pair", { host, code, copySettings }),
-  disconnect: () => invoke<LibraryStatus>("remote_disconnect"),
-  sharing: () => invoke<Sharing>("sharing_info"),
-  sharingCode: () => invoke<Sharing>("sharing_code"),
-  sharingForget: (id: string) => invoke<Sharing>("sharing_forget", { id }),
-  // Copies kept on this PC of episodes and books from another PC's library.
+  // Keeping in step with other PCs.
+  syncInfo: () => invoke<SyncInfo>("sync_info"),
+  findPcs: () => invoke<FoundPc[]>("sync_find"),
+  syncCode: () => invoke<SyncInfo>("sync_code"),
+  pair: (host: string, code: string, copySettings: boolean) => invoke<SyncInfo>("sync_pair", { host, code, copySettings }),
+  leave: () => invoke<SyncInfo>("sync_leave"),
+  forgetPc: (id: string) => invoke<SyncInfo>("sync_forget", { id }),
+  /** This PC's internet address and the hub's; null clears one, undefined leaves it. */
+  setSync: (url: string | null | undefined, hub: string | null | undefined) =>
+    invoke<SyncInfo>("sync_set", { url: url === undefined ? undefined : (url ?? ""), hub: hub === undefined ? undefined : (hub ?? "") }),
+  syncNow: () => invoke<SyncInfo>("sync_now"),
+  // Copies kept on this PC of audiobooks on another PC.
   keptList: () => invoke<KeptList>("kept_list"),
   keep: (kind: KeptKind, id: number) => invoke<void>("keep", { kind, id }),
   unkeep: (kind: KeptKind, id: number) => invoke<void>("unkeep", { kind, id }),
@@ -495,7 +494,7 @@ export type KeptKind = "episode" | "book";
 export interface KeptList {
   episodes: number[];
   books: number[];
-  /** Copies being made ("e12" for an episode, "b3" for a book), and how far along: 0 to 1. */
+  /** Copies being made ("b3" for a book), and how far along: 0 to 1. */
   busy: Record<string, number>;
   bytes: number;
 }

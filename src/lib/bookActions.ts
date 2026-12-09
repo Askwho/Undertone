@@ -2,7 +2,7 @@
 
 import { api, type Book } from "./api";
 import { decks, engine, player } from "./engine.svelte";
-import { bookById, elsewhere, go, isKept, keeping, notify, toggleKept, ui, type MenuEntry } from "./store.svelte";
+import { bookById, go, isKept, keeping, notify, toggleKept, ui, type MenuEntry } from "./store.svelte";
 
 const isCurrent = (b: Book) => player.book?.book.id === b.id;
 
@@ -96,11 +96,13 @@ export function bookMenu(b: Book, opts: { onPage?: boolean } = {}): MenuEntry[] 
       : { label: "Mark as finished", icon: "check", run: () => setFinished(b, true) },
   );
   if (b.series && !opts.onPage) items.push({ label: `Go to ${b.series}`, icon: "grid", run: () => go({ name: "shelf", series: b.series! }) });
-  // Its files are on another PC when that PC's library is in use; a copy can be kept here.
-  if (!elsewhere()) items.push({ label: "Show its files", icon: "folder", run: () => api.revealBook(b.id).catch((e) => notify(String(e))) });
-  else if (isKept("book", b.id)) items.push({ label: "Remove from this PC", icon: "trash", run: () => toggleKept("book", b.id, b.title) });
-  else if (keeping("book", b.id) != null) items.push({ label: "Stop copying to this PC", icon: "x", run: () => toggleKept("book", b.id, b.title) });
-  else items.push({ label: "Keep on this PC", icon: "download", run: () => toggleKept("book", b.id, b.title) });
+  // A book on another PC plays from there; a copy can be kept here for when it is off.
+  if (!b.elsewhere || isKept(b)) items.push({ label: "Show its files", icon: "folder", run: () => api.revealBook(b.id).catch((e) => notify(String(e))) });
+  if (b.elsewhere) {
+    if (isKept(b)) items.push({ label: "Remove the copy on this PC", icon: "trash", run: () => toggleKept(b) });
+    else if (keeping(b.id) != null) items.push({ label: "Stop copying to this PC", icon: "x", run: () => toggleKept(b) });
+    else items.push({ label: "Keep a copy on this PC", icon: "download", run: () => toggleKept(b) });
+  }
   items.push("sep");
   items.push(
     b.hidden

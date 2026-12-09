@@ -2,9 +2,9 @@
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount, untrack } from "svelte";
-  import { api, initLibrary, type BookScan, type LibraryStatus, type RefreshProgress, type Settings as AppSettings } from "./lib/api";
+  import { api, type BookScan, type RefreshProgress, type Settings as AppSettings } from "./lib/api";
   import { engine, player } from "./lib/engine.svelte";
-  import { checkForUpdate, downloadChanged, elsewhere, go, goBack, loadKept, notify, reloadBooks, shownBooks, ui, watchDownloads, type View } from "./lib/store.svelte";
+  import { checkForUpdate, downloadChanged, go, goBack, loadKept, loadSync, notify, reloadBooks, shownBooks, ui, watchDownloads, type View } from "./lib/store.svelte";
   import EpisodeSheet from "./components/EpisodeSheet.svelte";
   import Icon from "./components/Icon.svelte";
   import Menu from "./components/Menu.svelte";
@@ -55,8 +55,6 @@
   const syncMaximized = async () => (maximized = await win.isMaximized().catch(() => false));
 
   /** The library couldn't be read at startup (another PC's, out of reach): try again when it answers. */
-  let missedLibrary = false;
-  let awayTimer: ReturnType<typeof setTimeout> | undefined;
   /** The player has done its own restoring at startup. */
   let engineReady = false;
   let queueReading = 0;
@@ -67,15 +65,10 @@
       const sv = await api.getSettings();
       ui.settings = sv.settings;
       ui.hotkeyErrors = sv.hotkeyErrors;
-      ui.library = await initLibrary().catch(() => ui.library);
       await loadKept().catch(() => {});
-      try {
-        ui.podcasts = await api.listPodcasts();
-        ui.queue = await api.queue();
-      } catch {
-        // Settings, and the way back to this PC's own library, must still work.
-        missedLibrary = true;
-      }
+      await loadSync().catch(() => {});
+      ui.podcasts = await api.listPodcasts().catch(() => []);
+      ui.queue = await api.queue().catch(() => []);
       ui.mix = await api.mixState();
       await reloadBooks().catch(() => {});
       ready = true;
@@ -83,31 +76,8 @@
       engineReady = true;
       watchDownloads();
     })();
-    unsubs.push(
-      listen<LibraryStatus>("remote-status", async (e) => {
-        const was = ui.library.connected;
-        ui.library = { ...e.payload, libraryId: ui.library.libraryId };
-        // Out of reach for more than a moment: show what is kept on this PC instead.
-        // (Coming back, the lists are fetched again when that PC says so.)
-        if (was && !e.payload.connected && e.payload.hostName) {
-          clearTimeout(awayTimer);
-          awayTimer = setTimeout(async () => {
-            if (ui.library.connected) return;
-            await reloadLibrary().catch(() => {});
-            await reloadBooks().catch(() => {});
-            ui.inboxTick++;
-          }, 5000);
-        }
-        if (e.payload.connected && !was) ui.inboxTick++;
-        if (e.payload.connected && missedLibrary) {
-          missedLibrary = false;
-          await reloadLibrary().catch(() => (missedLibrary = true));
-          await reloadBooks().catch(() => {});
-        }
-        if (e.payload.connected && engineReady && !player.episode) await engine.restore();
-        if (e.payload.connected) watchDownloads();
-      }),
-    );
+    // The other PCs in step with this one: who is in touch.
+    unsubs.push(listen("sync-changed", () => loadSync().catch(() => {})));
     syncMaximized();
     unsubs.push(win.onResized(syncMaximized));
     unsubs.push(listen("library-changed", () => reloadLibrary()));
@@ -348,15 +318,21 @@
     <div class="spacer"></div>
     <button class="nav" class:on={ui.view.name === "add"} onclick={() => go({ name: "add" })}><Icon name="plus" size={18} /><span>Add a podcast</span></button>
     <button class="nav" class:on={ui.view.name === "settings"} onclick={() => go({ name: "settings" })}><Icon name="settings" size={18} /><span>Settings</span>{#if ui.update}<span class="count update" title="Undertone {ui.update.version} is ready to install">Update</span>{/if}</button>
-    {#if elsewhere()}
+    {#if ui.sync?.on && ui.sync.peers.length}
+      {@const near = ui.sync.peers.filter((p) => p.connected)}
+      {@const hub = ui.sync.hub.url != null && ui.sync.hub.ok}
       <button
         class="where"
-        class:lost={!ui.library.connected}
+        class:lost={!near.length && !hub}
         onclick={() => go({ name: "settings" })}
-        title={ui.library.connected ? `Your library is on ${ui.library.hostName}` : `${ui.library.error ?? ""} Showing what is kept on this PC until it answers.`}
+        title={near.length
+          ? `In step with ${near.map((p) => p.name).join(" and ")} as you listen`
+          : hub
+            ? "The other PCs are off or out of reach. What you do here waits at the hub, and they catch up when they're back."
+            : "The other PCs are off or out of reach. They catch up with this one when they're back."}
       >
         <i></i>
-        <span>{ui.library.connected ? `Library on ${ui.library.hostName}` : `Not connected to ${ui.library.hostName}`}</span>
+        <span>{near.length ? `In step with ${near.length === 1 ? near[0].name : `${near.length} PCs`}` : hub ? "In step through the hub" : "Other PCs away"}</span>
       </button>
     {/if}
     <div class="sync">
@@ -440,11 +416,10 @@
     border-radius: 99px;
     background: var(--teal);
   }
-  .where.lost {
-    color: var(--danger);
-  }
+  /* The others being off is ordinary, not a fault: just no green. */
   .where.lost i {
-    background: var(--danger);
+    background: var(--muted);
+    opacity: 0.6;
   }
   .shell {
     height: 100%;

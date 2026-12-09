@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { api, type AudioApp, type FoundPc, type Hotkeys, type Sharing, type TrimLevel } from "../lib/api";
+  import { api, type AudioApp, type FoundPc, type Hotkeys, type PeerPc, type TrimLevel } from "../lib/api";
   import { engine } from "../lib/engine.svelte";
   import { bytes, span, speedLabel } from "../lib/format";
-  import { checkForUpdate, elsewhere, go, loadKept, notify, saveSettings, ui } from "../lib/store.svelte";
+  import { checkForUpdate, go, loadKept, loadSync, notify, saveSettings, ui } from "../lib/store.svelte";
   import { getVersion } from "@tauri-apps/api/app";
+  import { confirm } from "@tauri-apps/plugin-dialog";
   import { listen } from "@tauri-apps/api/event";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import HotkeyInput from "../components/HotkeyInput.svelte";
@@ -160,7 +161,7 @@
 
   // ---------- your other PCs ----------
 
-  let sharing = $state<Sharing | null>(null);
+  const sync = $derived(ui.sync);
   let found = $state<FoundPc[] | null>(null);
   let finding = $state(false);
   let pairHost = $state("");
@@ -169,39 +170,40 @@
   let pairing = $state(false);
   let pairError = $state("");
   let codeLeft = $state(0);
+  let urlField = $state("");
+  let hubField = $state("");
+  let addrError = $state("");
 
-  const loadSharing = () => api.sharing().then((v) => (sharing = v)).catch(() => {});
+  const loadPcs = () => loadSync().catch(() => {});
   $effect(() => {
-    loadSharing();
-    const stop = listen("sharing-changed", () => loadSharing());
-    return () => {
-      stop.then((f) => f());
-    };
+    loadPcs();
+  });
+  // The fields start from what is set, and follow it when it changes elsewhere.
+  let lastUrl: string | null | undefined;
+  let lastHub: string | null | undefined;
+  $effect(() => {
+    if (!sync) return;
+    if (sync.url !== lastUrl) urlField = (lastUrl = sync.url) ?? "";
+    if (sync.hub.url !== lastHub) hubField = (lastHub = sync.hub.url) ?? "";
   });
   // The pairing code counts down, and goes when it runs out (or is used).
   $effect(() => {
-    if (!sharing?.code) return;
-    codeLeft = sharing.codeLeft ?? 0;
+    if (!sync?.code) return;
+    codeLeft = sync.codeLeft ?? 0;
     const t = window.setInterval(() => {
       codeLeft = Math.max(0, codeLeft - 1);
-      if (codeLeft === 0) loadSharing();
+      if (codeLeft === 0) loadPcs();
     }, 1000);
     return () => clearInterval(t);
   });
 
-  async function setSharing(on: boolean) {
-    set("shareLibrary", on);
-    await saveSettings(true);
-    await loadSharing();
-  }
-
   async function newCode() {
-    sharing = await api.sharingCode();
+    ui.sync = await api.syncCode().catch((e) => (notify(String(e)), ui.sync));
   }
 
   async function forgetPc(id: string, name: string) {
-    sharing = await api.sharingForget(id);
-    notify(`${name} can no longer use this library.`);
+    ui.sync = await api.forgetPc(id);
+    notify(`${name} is off the list. Its audiobooks are gone from this one.`);
   }
 
   async function findPcs() {
@@ -216,7 +218,7 @@
     finding = false;
   }
 
-  async function connect(e: Event) {
+  async function join(e: Event) {
     e.preventDefault();
     if (!pairHost.trim() || pairCode.replace(/\D/g, "").length !== 6) {
       pairError = "Enter the other PC's name or address, and the six-digit code it shows.";
@@ -224,28 +226,49 @@
     }
     pairing = true;
     pairError = "";
-    // Where you are is written to this PC's library before switching to the other one.
     await engine.settle();
     try {
-      // On success both windows reload, now using the other PC's library.
-      await api.pair(pairHost.trim(), pairCode, copySettings);
+      // On success the window reloads, with the library the PCs share.
+      ui.sync = await api.pair(pairHost.trim(), pairCode.replace(/\D/g, ""), copySettings);
     } catch (err) {
       pairError = String(err);
-      pairing = false;
+    }
+    pairing = false;
+  }
+
+  async function leave() {
+    const ok = await confirm(
+      "Stop keeping this PC in step with the others? It keeps its podcasts, Up next and places as they are now. Audiobooks from the other PCs go from its shelf, with any copies kept here.",
+      { title: "Undertone", kind: "warning", okLabel: "Stop", cancelLabel: "Keep in step" },
+    );
+    if (!ok) return;
+    ui.sync = await api.leave().catch((e) => (notify(String(e)), ui.sync));
+  }
+
+  async function saveAddress(which: "url" | "hub") {
+    addrError = "";
+    try {
+      ui.sync = which === "url" ? await api.setSync(urlField.trim() || null, undefined) : await api.setSync(undefined, hubField.trim() || null);
+      notify(which === "url" ? (urlField.trim() ? "Saved this PC's internet address" : "Cleared this PC's internet address") : hubField.trim() ? "The hub is set" : "No hub now");
+    } catch (e) {
+      addrError = String(e);
     }
   }
 
-  async function disconnect() {
-    await engine.settle();
-    await api.disconnect().catch((e) => notify(String(e)));
-  }
-
   async function removeKept() {
-    const n = ui.kept.episodes.length + ui.kept.books.length;
+    const n = ui.kept.books.length;
     await api.unkeepAll().catch((e) => notify(String(e)));
     await loadKept();
     notify(`Removed ${n} ${n === 1 ? "copy" : "copies"} from this PC`);
   }
+
+  /** Being off is ordinary; anything else that keeps a PC out of touch is worth saying. */
+  const troubled = (p: PeerPc) => !p.connected && !!p.error && !p.error.startsWith("Not found");
+  const peerLine = (p: PeerPc) => {
+    if (p.connected) return p.via === "internet" ? "In step now, over the internet." : "In step now, at home.";
+    const when = p.last ? `Last in step ${ago(p.last)}.` : "Not in touch yet.";
+    return troubled(p) ? `${when} ${p.error}` : `${when} Off or out of reach: it catches up when it's back.`;
+  };
 
   const ago = (secs: number | null) => {
     if (!secs) return "not yet";
@@ -470,115 +493,159 @@
 
     <section id="set-pcs">
       <h2>Your other PCs</h2>
-      {#if elsewhere()}
-        <div class="rows">
-          <div class="row">
-            <span class="what">
-              Using the library on {ui.library.hostName}
-              <small class:bad={!ui.library.connected}>
-                {ui.library.connected ? `Connected to ${ui.library.host}.` : (ui.library.error ?? `Can't reach ${ui.library.hostName}.`)}
-              </small>
-            </span>
-            <button class="btn" onclick={disconnect}>Use this PC's own library</button>
-          </div>
-          <div class="row">
-            <span class="what">
-              Kept on this PC
-              <small class="num">
-                {#if ui.kept.episodes.length || ui.kept.books.length}
-                  {[
-                    ui.kept.books.length ? `${ui.kept.books.length} ${ui.kept.books.length === 1 ? "audiobook" : "audiobooks"}` : "",
-                    ui.kept.episodes.length ? `${ui.kept.episodes.length} ${ui.kept.episodes.length === 1 ? "episode" : "episodes"}` : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" and ")}, {bytes(ui.kept.bytes)}.
-                {:else}
-                  Nothing yet. Choose “Keep on this PC” on an audiobook or an episode to play it when {ui.library.hostName} can't be reached.
-                {/if}
-                {#if Object.keys(ui.kept.busy).length}Copying {Object.keys(ui.kept.busy).length} now.{/if}
-              </small>
-            </span>
-            {#if ui.kept.episodes.length || ui.kept.books.length || Object.keys(ui.kept.busy).length}
-              <button class="btn" onclick={removeKept}>Remove all</button>
-            {/if}
-          </div>
-        </div>
-        <p class="note">
-          Podcasts, audiobooks, Up next and your place in each come from {ui.library.hostName}, and stay in step with it.
-          Audiobooks and episodes stream from there, unless a copy is kept on this PC; a kept episode is removed once
-          it has been played. Hotkeys, game levels and the rest of these settings belong to this PC.
-        </p>
+      {#if !sync}
+        <p class="lead faint">…</p>
       {:else}
-        <p class="lead">Listen on another PC at home from this one's library, or use another PC's library here. Audiobooks stream; nothing is copied, and your place follows you.</p>
-        <div class="rows">
-          <label class="row">
-            <span class="what">Let your other PCs use this library<small>They need pairing first, with a code shown here.</small></span>
-            <input class="switch" type="checkbox" checked={s.shareLibrary} onchange={(e) => setSharing(e.currentTarget.checked)} />
-          </label>
-          {#if s.shareLibrary && sharing}
-            {#if sharing.error}
-              <div class="warn">{sharing.error}</div>
-            {:else}
-              <div class="row sub">
+        {#if sync.movingFrom}
+          <div class="warn">
+            Moving over from using the library on {sync.movingFrom}: this happens by itself once both PCs run this version of Undertone.
+          </div>
+        {/if}
+        {#if sync.on && sync.peers.length}
+          <p class="lead">
+            These PCs share your podcasts, Up next, and your place in every episode and audiobook. Each downloads podcasts itself, so
+            it carries on when the others are off, and catches them up when they're back.
+          </p>
+          <div class="rows">
+            {#each sync.peers as p (p.id)}
+              <div class="row">
                 <span class="what">
-                  Shared as {sharing.name}
-                  <small>
-                    {sharing.addresses.length ? `Its address: ${sharing.addresses.join(" or ")}.` : ""}
-                    Other PCs find it by itself; if one can't, type the address there.
+                  <span class="pcname"><i class="dot" class:on={p.connected}></i>{p.name}</span>
+                  <small class:bad={troubled(p)}>
+                    {peerLine(p)}
+                    {p.books ? ` ${p.books.toLocaleString()} ${p.books === 1 ? "audiobook" : "audiobooks"} on it.` : ""}
                   </small>
                 </span>
-              </div>
-            {/if}
-            <div class="row">
-              <span class="what">
-                {#if sharing.code}
-                  <span class="code num">{sharing.code.slice(0, 3)} {sharing.code.slice(3)}</span>
-                  <small>Enter this on the other PC, in Settings under Your other PCs. It works once, for {Math.ceil(codeLeft / 60)} more {Math.ceil(codeLeft / 60) === 1 ? "minute" : "minutes"}.</small>
-                {:else}
-                  Pair a PC<small>Shows a code to type on the other PC.</small>
-                {/if}
-              </span>
-              <button class="btn" onclick={newCode}>{sharing.code ? "New code" : "Pair a PC"}</button>
-            </div>
-            {#each sharing.devices as d (d.id)}
-              <div class="row">
-                <span class="what">{d.name}<small>Paired {ago(d.pairedAt)}; last here {ago(d.lastSeen)}.</small></span>
-                <button class="btn" onclick={() => forgetPc(d.id, d.name)}>Remove</button>
+                <button class="btn" onclick={() => forgetPc(p.id, p.name)} title="For a PC that has gone for good">Remove</button>
               </div>
             {/each}
-          {/if}
-        </div>
+            <div class="row">
+              <span class="what">
+                {#if sync.code}
+                  <span class="code num">{sync.code.slice(0, 3)} {sync.code.slice(3)}</span>
+                  <small>Enter this on the new PC, in Settings under Your other PCs. It works once, for {Math.ceil(codeLeft / 60)} more {Math.ceil(codeLeft / 60) === 1 ? "minute" : "minutes"}.</small>
+                {:else}
+                  Add another PC<small>Shows a code to type on it. Both need to be at home for this.</small>
+                {/if}
+              </span>
+              <button class="btn" onclick={newCode}>{sync.code ? "New code" : "Add a PC"}</button>
+            </div>
+            <div class="row">
+              <span class="what">
+                Audiobooks kept on this PC
+                <small class="num">
+                  {#if ui.kept.books.length}
+                    {ui.kept.books.length} {ui.kept.books.length === 1 ? "audiobook" : "audiobooks"} from other PCs, {bytes(ui.kept.bytes)}.
+                  {:else}
+                    None. Audiobooks on another PC play from there; choose “Keep a copy on this PC” on one to play it when that PC is off.
+                  {/if}
+                  {#if Object.keys(ui.kept.busy).length}Copying {Object.keys(ui.kept.busy).length} now.{/if}
+                </small>
+              </span>
+              {#if ui.kept.books.length || Object.keys(ui.kept.busy).length}
+                <button class="btn" onclick={removeKept}>Remove all</button>
+              {/if}
+            </div>
+          </div>
 
-        <h3>Use another PC's library</h3>
-        <form class="pair" onsubmit={connect}>
-          <div class="found">
-            <button type="button" class="btn" disabled={finding} onclick={findPcs}>{finding ? "Looking…" : "Find PCs"}</button>
-            {#if found}
-              {#each found as f}
-                <button type="button" class="chip pick" class:on={pairHost === f.host} onclick={() => (pairHost = f.host)}>{f.name} <span class="faint">{f.host}</span></button>
-              {:else}
-                <span class="faint">None found. Is sharing on there? You can also type its name or address.</span>
-              {/each}
-            {/if}
+          <h3>Away from home</h3>
+          <div class="rows">
+            <div class="row addr">
+              <span class="what">
+                Hub
+                <small class:bad={!!sync.hub.error}>
+                  {#if !sync.hub.url}
+                    None. PCs catch up with each other directly, when both are on.
+                  {:else if sync.hub.error}
+                    {sync.hub.error}
+                  {:else if sync.hub.ok}
+                    Holds what changed, sealed, for PCs that are off. Last in touch {ago(sync.hub.last)}.
+                  {:else}
+                    Not in touch yet.
+                  {/if}
+                </small>
+              </span>
+              <input class="field" placeholder="https://undertone-hub.example.workers.dev" bind:value={hubField} spellcheck="false" onkeydown={(e) => e.key === "Enter" && saveAddress("hub")} />
+              <button class="btn" disabled={(hubField.trim() || null) === sync.hub.url} onclick={() => saveAddress("hub")}>Save</button>
+            </div>
+            <div class="row addr">
+              <span class="what">
+                This PC's internet address
+                <small>
+                  {sync.url
+                    ? "The other PCs reach this one here when they aren't at home: to keep in step, and to play its audiobooks."
+                    : "Optional: an address that reaches this PC from anywhere (a Cloudflare tunnel to it, for instance), so the others can play its audiobooks away from home."}
+                </small>
+              </span>
+              <input class="field" placeholder="https://undertone.example.com" bind:value={urlField} spellcheck="false" onkeydown={(e) => e.key === "Enter" && saveAddress("url")} />
+              <button class="btn" disabled={(urlField.trim() || null) === sync.url} onclick={() => saveAddress("url")}>Save</button>
+            </div>
+            {#if addrError}<div class="warn">{addrError}</div>{/if}
           </div>
-          <div class="fields">
-            <input class="field" placeholder="PC name or address" bind:value={pairHost} spellcheck="false" />
-            <input class="field code-in num" placeholder="Code" inputmode="numeric" maxlength="7" bind:value={pairCode} />
-            <button class="btn primary" disabled={pairing}>{pairing ? "Connecting…" : "Connect"}</button>
+          <p class="note">
+            Records left at the hub are sealed on this PC with a key only your PCs have; the hub can't read them. Hotkeys, game levels and
+            the rest of these settings belong to each PC.
+            {#if sync.listenError}<br /><span class="bad">{sync.listenError}</span>{/if}
+          </p>
+          <div class="rows">
+            <div class="row">
+              <span class="what">Stop keeping this PC in step<small>It keeps its library as it is now.</small></span>
+              <button class="btn" onclick={leave}>Stop</button>
+            </div>
           </div>
-          <label class="check"><input type="checkbox" bind:checked={copySettings} /> Also bring over my settings from that PC (hotkeys, speeds, game levels)</label>
-          {#if pairError}<div class="warn">{pairError}</div>{/if}
-        </form>
-        <p class="note">This PC's own library stays as it is, for when you switch back.</p>
+        {:else}
+          <p class="lead">
+            Keep your PCs in step: the same podcasts, Up next, and your place in every episode and audiobook, whichever one you listen
+            on. Each downloads podcasts itself, so none depends on another being on. Audiobooks play from the PC they're on.
+          </p>
+          <div class="rows">
+            <div class="row">
+              <span class="what">
+                {#if sync.code}
+                  <span class="code num">{sync.code.slice(0, 3)} {sync.code.slice(3)}</span>
+                  <small>
+                    Enter this on the other PC, in Settings under Your other PCs. It works once, for {Math.ceil(codeLeft / 60)} more {Math.ceil(codeLeft / 60) === 1 ? "minute" : "minutes"}.
+                    {sync.addresses.length ? ` This PC's address: ${sync.addresses.join(" or ")}.` : ""}
+                  </small>
+                {:else}
+                  Add a PC to this one<small>Shows a code to type on the other PC. Its library becomes this one's.</small>
+                {/if}
+              </span>
+              <button class="btn" onclick={newCode}>{sync.code ? "New code" : "Add a PC"}</button>
+            </div>
+          </div>
+
+          <h3>Join another PC</h3>
+          <form class="pair" onsubmit={join}>
+            <div class="found">
+              <button type="button" class="btn" disabled={finding} onclick={findPcs}>{finding ? "Looking…" : "Find PCs"}</button>
+              {#if found}
+                {#each found as f}
+                  <button type="button" class="chip pick" class:on={pairHost === f.host} onclick={() => (pairHost = f.host)}>{f.name} <span class="faint">{f.host}</span></button>
+                {:else}
+                  <span class="faint">None found. Is Undertone running there? You can also type its name or address.</span>
+                {/each}
+              {/if}
+            </div>
+            <div class="fields">
+              <input class="field" placeholder="PC name or address" bind:value={pairHost} spellcheck="false" />
+              <input class="field code-in num" placeholder="Code" inputmode="numeric" maxlength="7" bind:value={pairCode} />
+              <button class="btn primary" disabled={pairing}>{pairing ? "Joining…" : "Join"}</button>
+            </div>
+            <label class="check"><input type="checkbox" bind:checked={copySettings} /> Also bring over my settings from that PC (hotkeys, speeds, game levels)</label>
+            {#if pairError}<div class="warn">{pairError}</div>{/if}
+          </form>
+          <p class="note">
+            Joining replaces this PC's podcasts, Up next and places with the other PC's. A copy of this PC's library as it is now is kept,
+            beside it, in case you want it back. This PC's audiobooks stay, and the other PC can play them too.
+          </p>
+        {/if}
       {/if}
     </section>
 
     <section id="set-library">
       <h2>Downloads and library</h2>
       <div class="rows">
-        {#if elsewhere()}
-          <p class="lead">Episodes are downloaded, and feeds checked, by {ui.library.hostName}: set that up there.</p>
-        {:else}
         {@render toggle("autoDownloadQueue", "Download the next two in Up next ahead of time")}
         <div class="row">
           <span class="what">
@@ -600,7 +667,6 @@
             {#each [0.5, 1, 2, 4, 8, 24] as n}<option value={String(n)}>{n < 1 ? "30 minutes" : n === 1 ? "hour" : `${n} hours`}</option>{/each}
           </select>
         </div>
-        {/if}
         {@render toggle("startHidden", "Start in the tray, without opening this window")}
       </div>
     </section>
@@ -928,6 +994,26 @@
   }
   .bad {
     color: var(--danger) !important;
+  }
+  .pcname {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background: var(--muted);
+    opacity: 0.6;
+  }
+  .dot.on {
+    background: var(--teal);
+    opacity: 1;
+  }
+  .row.addr .field {
+    width: 300px;
+    flex: none;
   }
   .pair {
     display: flex;

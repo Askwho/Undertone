@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.8.0 (9 December 2026)
+
+### Your PCs, in step
+
+- **No PC is in charge any more.** In 0.7 a second PC used the main PC's library and needed
+  it on. Now every PC keeps its own whole library, and they stay in step: the same
+  podcasts, Up next, Inbox, played and dismissed episodes, bookmarks, and your place in
+  every episode and audiobook.
+- **Each PC gets its podcasts itself**, from where they are published, so each carries on
+  by itself when the others are off. When one comes back on, it catches up with whatever
+  is newer elsewhere, and the others catch up with it.
+- **In lockstep while on together.** Pause on one PC and the other is at the same spot;
+  start something new on one and the other's player picks it up.
+- **Away from home too.** Set up the hub (a small Cloudflare Worker on your own account,
+  in `hub/`) so a PC catches up on what another did while it was off, even when the two
+  are never on at the same time. Records left there are sealed on your PCs; the hub can't
+  read them. Give a PC an internet address (such as a Cloudflare tunnel) and the others
+  reach it from anywhere.
+- **Audiobooks stay where they are**, and show on every PC's shelf with the name of the PC
+  they are on. They play from there; *Keep a copy on this PC* takes one along for when that
+  PC is off.
+- **Joining keeps a backup.** A PC that joins takes up the shared library, and keeps a copy
+  of its own as it was.
+- **From 0.7, by itself.** PCs that shared a library in 0.7 move over once both run 0.8.
+  Copies of episodes kept in 0.7 are removed (episodes now come from their feeds); copies
+  of audiobooks are kept.
+
 ## 0.7.2 (8 December 2026)
 
 ### Up next

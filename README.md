@@ -101,41 +101,67 @@ shows "Update". One click installs it, and Undertone never updates without askin
 - **One key between your book and your podcast.** `B` (or `Ctrl+Alt+B` anywhere) switches
   between them, and each waits where you left it.
 
-## One library, more than one PC
+## More than one PC
 
-Undertone on a second PC at home, such as a laptop, can use your main PC's library over
-your home network. Audiobooks and episodes stream from the main PC, so nothing is copied.
-Up next, the Inbox, your subscriptions and your place in every book and episode are shared,
-so you can stop on one PC and carry on from the same spot on the other.
+Undertone on your other PCs, such as a laptop, can stay in step with this one: the same
+podcasts, the same Up next and Inbox, and your place in every episode and audiobook. Stop
+on one PC and press play on another to carry on from the same spot.
 
-1. On the PC with your library, open *Settings*, go to *Your other PCs*, turn on **Let your
-   other PCs use this library**, and press **Pair a PC**. A six-digit code appears.
-2. On the other PC, open the same section, press **Find PCs** (or type the first PC's name
-   or address), enter the code and press **Connect**. Tick the box to bring over your
-   hotkeys, speeds and game levels as well.
+No PC is in charge. Each one downloads its podcasts straight from where they are
+published, so each carries on by itself when the others are off, and catches them up when
+they are back. While two are on together they move in step: pause on one and the other is
+there too.
 
-Each PC keeps its own hotkeys, game levels and other settings. **Use this PC's own
-library** switches back; the second PC's own library is left as it was. The main PC needs
-to be on, with Undertone running, for the other one to stream from it.
+1. On a PC that already has Undertone set up, open *Settings*, go to *Your other PCs* and
+   press **Add a PC**. A six-digit code appears.
+2. On the new PC, open the same section, press **Find PCs** (or type the first PC's name or
+   address), enter the code and press **Join**. Tick the box to bring over your hotkeys,
+   speeds and game levels as well.
 
-To listen while the main PC is off or out of reach (a laptop on a trip, say), choose **Keep
-on this PC** on an audiobook or an episode first; for episodes the download button does the
-same. While the main PC can't be reached, the second PC shows only what it has kept, plays
-it from its own disk, and sends your place back to the main PC once it can reach it again.
-A kept episode is removed once you have played it. *Settings* shows what is kept and how
-much space it takes, with a button to remove it all.
+Joining replaces the new PC's podcasts, Up next and places with the shared ones. A copy of
+its library as it was is kept beside it (`library-before-pairing-….db`). Pairing needs
+both PCs on the same home network; after that they find each other wherever they are, if
+you set up the hub or an internet address (below). Each PC keeps its own hotkeys, game
+levels and other settings.
 
-If the other PC can't find or reach it, check these on the PC with the library:
+**Audiobooks** stay on the PC whose folders they are in, and show on the others' shelves
+marked with that PC's name. They play from there while it is on. To listen while it is off
+(a laptop on a trip, say), choose **Keep a copy on this PC** on the book first.
+
+### Away from home, and while the others are off
+
+Two PCs that are on at the same time keep each other up to date directly. For a PC to catch
+up on what another did while it was off, with neither on at the same time, they need
+somewhere to leave it:
+
+- **A hub** holds what changed for PCs that are off. It is a small Cloudflare Worker you
+  deploy to your own Cloudflare account (the free plan is plenty); see
+  [hub/README.md](hub/README.md). Everything left there is sealed on your PCs with a key
+  only they have, so the hub can't read it. Set its address on one PC under *Your other
+  PCs*; the others pick it up.
+- **An internet address** for a PC lets the others reach it away from home, to stay in
+  step and to play its audiobooks. Undertone doesn't open anything on your router: point
+  something that reaches your PC from the internet, such as a
+  [Cloudflare tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/),
+  at `http://127.0.0.1:47810`, and type its `https://` address there.
+
+Without either, PCs keep in step whenever they are on at home together.
+
+If one PC can't find or reach another at home, check these:
 
 - When Windows asks whether to let Undertone through the firewall, allow it on private
   networks. If your home network is set to *Public*, set it to *Private* in Windows
   Settings (*Network & internet*, then your connection), or allow Undertone for public
   networks as well.
 - A VPN can block your home network. Most have a setting to allow LAN connections.
-- Undertone shares on TCP port 47810, and other PCs find it on UDP port 47811.
+- Undertone listens on TCP port 47810, and PCs find each other on UDP port 47811.
 
-Only PCs on the same network, paired with a code, can use the library. The connection is
-not encrypted, so use this on a home network you trust.
+Only PCs paired with a code get in. At home the connection is not encrypted, so use this on
+a home network you trust; an internet address must be `https://`.
+
+**From 0.7:** PCs that shared a library in 0.7 move over by themselves once both run 0.8.
+The PC whose library was shared keeps it, and becomes the first of the PCs in step; the
+other takes it up, keeping a copy of its own old library.
 
 ## Keyboard
 
@@ -192,14 +218,15 @@ and attach `undertone.log` from `%LOCALAPPDATA%\com.undertone.player\` if you ca
 No account, no tracking, no analytics. Undertone connects only to the podcast feeds you
 follow, Apple's podcast directory when you search for a podcast, and GitHub to check for
 updates (which you can turn off in *Settings*). Everything else stays on your PC, unless you
-share your library with your other PCs at home (it is off unless you turn it on).
+keep your PCs in step: then they talk to each other, and to your own hub if you set one up,
+which only ever holds what they have sealed.
 
 ## Where things are kept
 
-- Library and settings: `%APPDATA%\com.undertone.player\` (with `devices.json`, the PCs
-  paired with this one, and `remote.json`, the PC whose library this one uses)
+- Library and settings: `%APPDATA%\com.undertone.player\` (with `sync.json`, this PC's
+  key to the PCs in step with it: keep it private)
 - Downloaded episodes, artwork and the log: `%LOCALAPPDATA%\com.undertone.player\`
-  (copies kept from another PC's library are in its `kept` folder)
+  (copies of audiobooks kept from another PC are in its `kept` folder)
 - Your audiobooks stay where they are. Undertone only ever deletes files in its own
   download folder.
 

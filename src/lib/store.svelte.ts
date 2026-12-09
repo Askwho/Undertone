@@ -1,4 +1,4 @@
-import { api, library, type Book, type BookScan, type Episode, type KeptKind, type KeptList, type LibraryStatus, type MixState, type Podcast, type RefreshProgress, type Settings, type UpdateInfo } from "./api";
+import { api, type Book, type BookScan, type Episode, type KeptList, type MixState, type Podcast, type RefreshProgress, type Settings, type SyncInfo, type UpdateInfo } from "./api";
 
 export type View =
   | { name: "home" }
@@ -58,37 +58,36 @@ export const ui = $state({
   update: null as UpdateInfo | null,
   /** The update being downloaded: bytes so far, and the size when known. */
   updating: null as { got: number; total: number | null } | null,
-  /** The library in use: this PC's own, or another PC's on the network. */
-  library: library as LibraryStatus,
-  /** Copies kept on this PC from another PC's library. */
+  /** Keeping in step with other PCs. */
+  sync: null as SyncInfo | null,
+  /** Copies kept on this PC of audiobooks on another PC. */
   kept: { episodes: [], books: [], busy: {}, bytes: 0 } as KeptList,
 });
 
-/** Using another PC's library (so its folders, downloads and feeds are that PC's business). */
-export const elsewhere = () => ui.library.hostName != null;
-
-/** That PC can't be reached just now, so only what is kept on this PC is here. */
-export const unreachable = () => elsewhere() && !ui.library.connected;
-
-/** A copy of it is kept on this PC. */
-export const isKept = (kind: KeptKind, id: number) => (kind === "book" ? ui.kept.books : ui.kept.episodes).includes(id);
+/** A copy of this book from another PC is kept on this one. */
+export const isKept = (b: Pick<Book, "id" | "kept">) => b.kept || ui.kept.books.includes(b.id);
 
 /** How far along a copy being made is (0 to 1), or null if none is under way. */
-export const keeping = (kind: KeptKind, id: number): number | null => ui.kept.busy[(kind === "book" ? "b" : "e") + id] ?? null;
+export const keeping = (bookId: number): number | null => ui.kept.busy["b" + bookId] ?? null;
 
 export async function loadKept() {
-  ui.kept = elsewhere() ? await api.keptList() : { episodes: [], books: [], busy: {}, bytes: 0 };
+  ui.kept = await api.keptList();
 }
 
-/** Keeps a copy on this PC, or stops keeping it (or calls off one being made). */
-export async function toggleKept(kind: KeptKind, id: number, title: string) {
+export async function loadSync() {
+  ui.sync = await api.syncInfo();
+}
+
+/** Keeps a copy of a book from another PC on this one, or stops (or calls off one being made). */
+export async function toggleKept(b: Pick<Book, "id" | "kept" | "title">) {
   try {
-    if (isKept(kind, id) || keeping(kind, id) != null) {
-      await api.unkeep(kind, id);
-      notify(isKept(kind, id) ? `Removed ${title} from this PC` : "Stopped copying it to this PC");
+    if (isKept(b) || keeping(b.id) != null) {
+      const was = isKept(b);
+      await api.unkeep("book", b.id);
+      notify(was ? `Removed the copy of ${b.title} from this PC` : "Stopped copying it to this PC");
     } else {
-      await api.keep(kind, id);
-      notify(`Copying ${title} to this PC`);
+      await api.keep("book", b.id);
+      notify(`Copying ${b.title} to this PC`);
     }
   } catch (e) {
     notify(String(e));
@@ -222,6 +221,6 @@ export function downloadChanged(p: { id: number; downloaded: boolean; error?: st
   delete ui.progress[p.id];
   if (wanted.delete(p.id)) {
     if (p.error) notify(`That download didn't finish: ${p.error}.`);
-    else if (p.downloaded) notify(elsewhere() ? `Downloaded on ${ui.library.hostName}.` : "Downloaded and ready to play offline.");
+    else if (p.downloaded) notify("Downloaded and ready to play offline.");
   }
 }

@@ -6,7 +6,7 @@
   import { api, type Book } from "../lib/api";
   import { player } from "../lib/engine.svelte";
   import { plural, span } from "../lib/format";
-  import { elsewhere, go, notify, openMenu, saveSettings, shownBooks, ui } from "../lib/store.svelte";
+  import { go, notify, openMenu, saveSettings, shownBooks, ui } from "../lib/store.svelte";
   import BookCover from "../components/BookCover.svelte";
   import Icon from "../components/Icon.svelte";
 
@@ -218,16 +218,14 @@
           <button class:on={sort === "recent"} onclick={() => setSort("recent")}>Recent</button>
           <button class:on={sort === "title"} onclick={() => setSort("title")}>A to Z</button>
         </div>
-        {#if !elsewhere()}
-          <button class="btn" class:on={foldersOpen} onclick={() => (foldersOpen = !foldersOpen)} aria-expanded={foldersOpen}>
-            <Icon name="folder" size={15} />Folders
-          </button>
-        {/if}
+        <button class="btn" class:on={foldersOpen} onclick={() => (foldersOpen = !foldersOpen)} aria-expanded={foldersOpen}>
+          <Icon name="folder" size={15} />Folders
+        </button>
       {/if}
     </div>
   </header>
 
-  {#if foldersOpen && series == null && !elsewhere()}
+  {#if foldersOpen && series == null}
     <section class="folders">
       <p class="lead">
         Undertone plays your audiobooks from the folders they are already in. Nothing is copied or moved, and files are never
@@ -318,8 +316,6 @@
     <section class="empty">
       {#if filter.trim()}
         <p>No books match “{filter}”.</p>
-      {:else if elsewhere()}
-        <p>No audiobooks have come from {ui.library.hostName}{ui.library.connected ? "" : " yet: it can't be reached"}. Its folders are set up there.</p>
       {:else if !folders.length}
         <h2 class="serif">Your audiobooks, under your games.</h2>
         <p>

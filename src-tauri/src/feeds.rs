@@ -256,9 +256,12 @@ pub async fn refresh_one(
     let fresh = db.store_feed(id, &meta, new_etag.as_deref(), new_lm.as_deref(), &items)?;
     if !fresh.is_empty() {
         // Podcasts set to queue their new episodes: oldest first, so they play in order.
-        match db.auto_queue_mode(id)? {
-            1 => db.queue_add_many(&fresh, false)?,
-            2 => db.queue_add_many(&fresh, true)?,
+        // Not those another PC has already played, or taken out of Up next.
+        let mode = db.auto_queue_mode(id)?;
+        let fresh_for_queue = if mode > 0 { db.not_dealt_with(&fresh)? } else { Vec::new() };
+        match mode {
+            1 => db.queue_add_many(&fresh_for_queue, false)?,
+            2 => db.queue_add_many(&fresh_for_queue, true)?,
             _ => {}
         }
     }
