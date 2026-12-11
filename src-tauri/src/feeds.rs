@@ -106,6 +106,71 @@ fn chapter_links(xml: &str) -> std::collections::HashMap<String, String> {
     out
 }
 
+/// Reads an `<itunes:duration>`: seconds ("4410", "4410.5"), "M:SS" or "H:MM:SS".
+/// feed-rs only understands "H:MM:SS"; given "9:35" it takes the first number and
+/// says nine seconds, which is how most of a library came to be a few seconds long.
+pub fn parse_duration(raw: &str) -> Option<f64> {
+    let raw = xml_text(raw);
+    let parts: Vec<&str> = raw.trim().split(':').map(str::trim).collect();
+    if parts.is_empty() || parts.len() > 3 || parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    let mut secs = 0.0;
+    for (i, p) in parts.iter().enumerate() {
+        // Only the last part may have a fraction.
+        let v: f64 = if i + 1 == parts.len() {
+            p.parse().ok()?
+        } else {
+            p.parse::<u64>().ok()? as f64
+        };
+        if !v.is_finite() || v < 0.0 {
+            return None;
+        }
+        secs = secs * 60.0 + v;
+    }
+    (secs > 0.0).then_some(secs)
+}
+
+/// Each item's `<itunes:duration>`, read straight from the XML: by guid, and by
+/// enclosure address for items with no guid.
+fn item_durations(xml: &str) -> std::collections::HashMap<String, f64> {
+    let mut out = std::collections::HashMap::new();
+    if !xml.contains("<itunes:duration") {
+        return out;
+    }
+    for item in xml.split("<item").skip(1) {
+        let item = item.split("</item>").next().unwrap_or(item);
+        let Some(i) = item.find("<itunes:duration") else { continue };
+        let rest = &item[i..];
+        let (Some(open), Some(close)) = (rest.find('>'), rest.find("</itunes:duration>")) else { continue };
+        if open >= close {
+            continue;
+        }
+        let Some(secs) = parse_duration(&rest[open + 1..close]) else { continue };
+        if let Some(g) = item.find("<guid") {
+            let after = &item[g..];
+            if let (Some(open), Some(close)) = (after.find('>'), after.find("</guid>")) {
+                if open < close {
+                    out.insert(xml_text(&after[open + 1..close]), secs);
+                }
+            }
+        }
+        if let Some(e) = item.find("<enclosure") {
+            let tag = &item[e..];
+            let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+            if let Some(u) = tag.find("url=") {
+                if let Some(q) = tag[u + 4..].chars().next().filter(|c| *c == '"' || *c == '\'') {
+                    let rest = &tag[u + 5..];
+                    if let Some(end) = rest.find(q) {
+                        out.insert(xml_text(&rest[..end]), secs);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn looks_like_media(url: &str, mime: Option<&str>) -> bool {
     if let Some(m) = mime {
         if m.starts_with("audio/") || m.starts_with("video/") {
@@ -141,7 +206,9 @@ pub fn parse_feed(bytes: &[u8]) -> Result<(FeedMeta, Vec<NewEpisode>)> {
         link: feed.links.iter().find(|l| l.rel.as_deref() != Some("self")).map(|l| l.href.clone()),
     };
 
-    let chapters = chapter_links(&String::from_utf8_lossy(bytes));
+    let whole = String::from_utf8_lossy(bytes);
+    let chapters = chapter_links(&whole);
+    let durations = item_durations(&whole);
     let mut items = Vec::with_capacity(feed.entries.len());
     for e in feed.entries {
         let mut url = None;
@@ -184,6 +251,10 @@ pub fn parse_feed(bytes: &[u8]) -> Result<(FeedMeta, Vec<NewEpisode>)> {
             }
         }
         let Some(url) = url else { continue };
+        // The feed's own words for the length win over feed-rs's reading of them.
+        if let Some(d) = durations.get(e.id.trim()).or_else(|| durations.get(&url)) {
+            duration = Some(*d);
+        }
         let description = e
             .content
             .as_ref()
@@ -397,4 +468,37 @@ pub async fn search_directory(http: &reqwest::Client, term: &str) -> Result<Vec<
         ));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_duration, parse_feed};
+
+    #[test]
+    fn durations_in_every_form() {
+        assert_eq!(parse_duration("4410"), Some(4410.0));
+        assert_eq!(parse_duration("4410.5"), Some(4410.5));
+        assert_eq!(parse_duration("9:35"), Some(575.0));
+        assert_eq!(parse_duration("07:19"), Some(439.0));
+        assert_eq!(parse_duration("75:30"), Some(4530.0));
+        assert_eq!(parse_duration("1:12:28"), Some(4348.0));
+        assert_eq!(parse_duration(" <![CDATA[00:40:39]]> "), Some(2439.0));
+        assert_eq!(parse_duration(""), None);
+        assert_eq!(parse_duration("0"), None);
+        assert_eq!(parse_duration("soon"), None);
+        assert_eq!(parse_duration("1:2:3:4"), None);
+    }
+
+    #[test]
+    fn minutes_and_seconds_are_not_read_as_seconds() {
+        let xml = r#"<?xml version="1.0"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>T</title>
+<item><title>A</title><guid>a</guid><enclosure url="https://x.test/a.mp3" length="1" type="audio/mpeg"/><itunes:duration>07:19</itunes:duration></item>
+<item><title>B</title><guid isPermaLink="false">b</guid><enclosure url="https://x.test/b.mp3" length="1" type="audio/mpeg"/><itunes:duration>1:12:28</itunes:duration></item>
+<item><title>C</title><enclosure url="https://x.test/c.mp3" length="1" type="audio/mpeg"/><itunes:duration>9:35</itunes:duration></item>
+</channel></rss>"#;
+        let (_, items) = parse_feed(xml.as_bytes()).unwrap();
+        let d: Vec<_> = items.iter().map(|i| i.duration).collect();
+        assert_eq!(d, vec![Some(439.0), Some(4348.0), Some(575.0)]);
+    }
 }

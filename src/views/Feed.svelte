@@ -1,8 +1,9 @@
 <script lang="ts">
   import { api, type Episode } from "../lib/api";
   import { pubDate } from "../lib/format";
-  import { ui } from "../lib/store.svelte";
+  import { lengthArg, ui } from "../lib/store.svelte";
   import EpisodeRow from "../components/EpisodeRow.svelte";
+  import LengthFilter from "../components/LengthFilter.svelte";
 
   let { kind }: { kind: "latest" | "history" } = $props();
 
@@ -17,7 +18,7 @@
       items = await api.history();
       done = true;
     } else {
-      const next = await api.latest(reset ? 0 : items.length, PAGE);
+      const next = await api.latest(reset ? 0 : items.length, PAGE, lengthArg());
       items = reset ? next : [...items, ...next];
       done = next.length < PAGE;
     }
@@ -27,6 +28,7 @@
   $effect(() => {
     kind;
     ui.libraryTick;
+    if (kind === "latest") ui.length;
     load(true);
   });
 
@@ -47,6 +49,7 @@
   <header>
     <h1 class="serif">{kind === "latest" ? "New episodes" : "History"}</h1>
     <p>{kind === "latest" ? "Unplayed episodes from every podcast you follow, newest first." : "What you've listened to recently."}</p>
+    {#if kind === "latest"}<div class="tools"><LengthFilter /></div>{/if}
   </header>
   {#each groups as g (g.label + g.eps[0].id)}
     <section>
@@ -59,7 +62,9 @@
       {kind === "latest"
         ? ui.refresh?.running
           ? "Fetching episodes from your podcasts…"
-          : "You're all caught up."
+          : ui.length !== "any"
+            ? "No unplayed episodes of that length."
+            : "You're all caught up."
         : "Nothing played yet."}
     </p>
   {/if}
@@ -86,6 +91,9 @@
   header p {
     margin: 4px 0 0;
     color: var(--muted);
+  }
+  .tools {
+    margin-top: 12px;
   }
   section {
     margin-top: 18px;

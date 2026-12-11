@@ -110,10 +110,12 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> R<Value> {
             arg(a, "oldestFirst")?,
             arg(a, "offset")?,
             arg(a, "limit")?,
+            arg(a, "length")?,
         )
         .await?),
-        "latest_episodes" => ok(latest_episodes(s(), arg(a, "offset")?, arg(a, "limit")?).await?),
-        "inbox" => ok(inbox(s(), arg(a, "dismissed")?, arg(a, "before")?, arg(a, "limit")?, arg(a, "days")?).await?),
+        "latest_episodes" => ok(latest_episodes(s(), arg(a, "offset")?, arg(a, "limit")?, arg(a, "length")?).await?),
+        "shuffle" => ok(shuffle(s(), arg(a, "opts")?).await?),
+        "inbox" => ok(inbox(s(), arg(a, "dismissed")?, arg(a, "before")?, arg(a, "limit")?, arg(a, "days")?, arg(a, "length")?).await?),
         "inbox_count" => ok(inbox_count(s(), arg(a, "days")?).await?),
         "set_dismissed" => {
             let r = ok(set_dismissed(s(), arg(a, "ids")?, arg(a, "dismissed")?).await?);
@@ -121,7 +123,7 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> R<Value> {
             r
         }
         "dismiss_inbox" => {
-            let r = ok(dismiss_inbox(s(), arg(a, "from")?, arg(a, "to")?, arg(a, "podcastId")?, arg(a, "days")?).await?);
+            let r = ok(dismiss_inbox(s(), arg(a, "from")?, arg(a, "to")?, arg(a, "podcastId")?, arg(a, "days")?, arg(a, "length")?).await?);
             let _ = app.emit("inbox-changed", ());
             r
         }

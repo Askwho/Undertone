@@ -6,9 +6,10 @@
   import { dismiss, dismissMany, queueAdd } from "../lib/actions";
   import { api, type Episode } from "../lib/api";
   import { pubDate } from "../lib/format";
-  import { go, openMenuBelow, saveSettings, ui } from "../lib/store.svelte";
+  import { go, lengthArg, lengthOf, openMenuBelow, saveSettings, setLength, ui } from "../lib/store.svelte";
   import EpisodeRow from "../components/EpisodeRow.svelte";
   import Icon from "../components/Icon.svelte";
+  import LengthFilter from "../components/LengthFilter.svelte";
 
   const PAGE = 120;
   const spans = [
@@ -43,7 +44,7 @@
     const last = reset ? null : items.at(-1);
     // A refresh brings back as much as was showing, so the page doesn't jump under you.
     const limit = reset ? Math.max(PAGE, items.length) : PAGE;
-    const next = await api.inbox(showDismissed, last ? [last.pubDate, last.id] : null, limit, ui.settings?.inboxDays ?? null);
+    const next = await api.inbox(showDismissed, last ? [last.pubDate, last.id] : null, limit, ui.settings?.inboxDays ?? null, lengthArg());
     if (mine !== token) return;
     items = reset ? next : [...items, ...next];
     done = next.length < limit;
@@ -53,7 +54,7 @@
 
   let view = "";
   $effect(() => {
-    const now = `${showDismissed}/${days}`;
+    const now = `${showDismissed}/${days}/${ui.length}`;
     ui.libraryTick;
     ui.inboxRestored;
     untrack(() => {
@@ -106,10 +107,14 @@
     await saveSettings(true);
   }
 
+  const cut = $derived(ui.length !== "any");
+
   function more(e: MouseEvent) {
     openMenuBelow(e, [
       {
-        label: `Dismiss everything in the Inbox${ui.inboxCount ? ` (${ui.inboxCount.toLocaleString()})` : ""}`,
+        label: cut
+          ? `Dismiss everything in the Inbox ${lengthOf(ui.length).label.toLowerCase()}`
+          : `Dismiss everything in the Inbox${ui.inboxCount ? ` (${ui.inboxCount.toLocaleString()})` : ""}`,
         icon: "dismiss",
         disabled: !ui.inboxCount,
         run: () => dismissMany(items, 0, Number.MAX_SAFE_INTEGER),
@@ -156,6 +161,8 @@
       <p>
         {#if showDismissed}
           What you dismissed from {span.long}. Put back anything you'd like to see again.
+        {:else if ui.inboxCount && cut}
+          Episodes from {span.long} that are {lengthOf(ui.length).label.toLowerCase()}, out of {ui.inboxCount.toLocaleString()} waiting.
         {:else if ui.inboxCount}
           {ui.inboxCount.toLocaleString()} {ui.inboxCount === 1 ? "episode" : "episodes"} from {span.long}. Queue what you want and dismiss the rest: what you dismiss stays gone.
         {:else}
@@ -173,6 +180,7 @@
           <button class:on={days === s.days} onclick={() => setDays(s.days)}>{s.label}</button>
         {/each}
       </div>
+      <LengthFilter />
       <button class="btn" onclick={more} aria-label="More actions" title="More"><Icon name="more" size={16} /></button>
     </div>
   </header>
@@ -207,6 +215,12 @@
         <p>Episodes you dismiss from the Inbox are listed here, in case you change your mind.</p>
       {:else if ui.refresh?.running}
         <p class="serif">Checking your podcasts…</p>
+      {:else if cut}
+        <p class="serif">Nothing {lengthOf(ui.length).label.toLowerCase()}</p>
+        <p>
+          No episode waiting in the Inbox is that length.
+          <button class="link" onclick={() => setLength("any")}>Show every length</button>
+        </p>
       {:else}
         <p class="serif">Nothing left to go through</p>
         <p>

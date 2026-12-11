@@ -14,6 +14,7 @@
   import Books from "./views/Books.svelte";
   import BookView from "./views/BookView.svelte";
   import Feed from "./views/Feed.svelte";
+  import Shuffle from "./views/Shuffle.svelte";
   import Home from "./views/Home.svelte";
   import Inbox from "./views/Inbox.svelte";
   import PodcastView from "./views/PodcastView.svelte";
@@ -36,6 +37,7 @@
     { view: { name: "podcasts" }, label: "Podcasts", icon: "grid" },
     { view: { name: "books" }, label: "Audiobooks", icon: "book" },
     { view: { name: "history" }, label: "History", icon: "history" },
+    { view: { name: "shuffle" }, label: "Shuffle", icon: "shuffle" },
   ];
 
   let reloadTimer: number | undefined;
@@ -90,7 +92,7 @@
     unsubs.push(
       listen<string>("navigate", (e) => {
         const n = e.payload;
-        if (["home", "queue", "inbox", "latest", "podcasts", "books", "history", "add", "settings"].includes(n)) go({ name: n } as View);
+        if (["home", "queue", "inbox", "latest", "podcasts", "books", "history", "shuffle", "add", "settings"].includes(n)) go({ name: n } as View);
       }),
     );
     unsubs.push(listen("books-changed", () => reloadBooks()));
@@ -351,12 +353,13 @@
 
   <main class="content">
     {#if ready}
-      {#key ui.view.name === "podcast" ? `p${ui.view.id}` : ui.view.name === "book" ? `b${ui.view.id}` : ui.view.name === "shelf" ? `s${ui.view.series}` : ui.view.name}
+      {#key ui.view.name === "podcast" ? `p${ui.view.id}` : ui.view.name === "shuffle" ? `sh${ui.view.podcastId ?? ""}` : ui.view.name === "book" ? `b${ui.view.id}` : ui.view.name === "shelf" ? `s${ui.view.series}` : ui.view.name}
         {#if ui.view.name === "home"}<Home />
         {:else if ui.view.name === "queue"}<Queue />
         {:else if ui.view.name === "inbox"}<Inbox />
         {:else if ui.view.name === "latest"}<Feed kind="latest" />
         {:else if ui.view.name === "history"}<Feed kind="history" />
+        {:else if ui.view.name === "shuffle"}<Shuffle podcastId={ui.view.podcastId} />
         {:else if ui.view.name === "podcasts"}<Podcasts />
         {:else if ui.view.name === "podcast"}<PodcastView id={ui.view.id} />
         {:else if ui.view.name === "books"}<Books />

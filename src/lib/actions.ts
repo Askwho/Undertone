@@ -3,7 +3,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type Episode } from "./api";
 import { engine, player } from "./engine.svelte";
-import { go, notify, startDownload, ui, type MenuEntry } from "./store.svelte";
+import { go, lengthArg, notify, startDownload, ui, type MenuEntry } from "./store.svelte";
 
 const queueIds = () => ui.queue.map((e) => e.id);
 
@@ -123,7 +123,8 @@ export async function putBack(ep: Episode) {
  * podcast if given. `loaded` is what the page is showing, so it can drop them straight away.
  */
 export async function dismissMany(loaded: Episode[], from: number, to: number, podcastId: number | null = null) {
-  const ids = await api.dismissInbox(from, to, podcastId, ui.settings?.inboxDays ?? null);
+  // Only what is on screen: with the list cut to a length, the rest stay.
+  const ids = await api.dismissInbox(from, to, podcastId, ui.settings?.inboxDays ?? null, lengthArg());
   if (!ids.length) return;
   const gone = new Set(ids);
   const hit = loaded.filter((e) => gone.has(e.id));

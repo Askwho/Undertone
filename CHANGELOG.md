@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.9.0 (11 December 2026)
+
+### Pocket Casts
+
+- **Played in one, played in both.** Connect your Pocket Casts account under *Settings*,
+  *Pocket Casts*, and what you finish here shows as played there, and what you finish on
+  your phone shows as played here, for the podcasts you follow in both.
+- **Your place too.** Start an episode on your phone and carry on here, or the other way
+  round. You can turn this off and keep only what's played in step.
+- **Signing in.** Undertone shows a code to approve on the Pocket Casts website, signed in
+  however you sign in there (Google and Apple too). The sign-in is kept in Windows'
+  Credential Manager.
+- **The first sync** meets your two libraries: played on either side counts as played on
+  both. After that, Undertone checks every five minutes.
+- Pocket Casts has no public way in for other apps, so this uses the one its own apps use.
+  It may stop working if they change it.
+
+### Shuffle
+
+- **A new Shuffle page.** Pick from every podcast, the Inbox, or the podcasts you choose,
+  by length and by age (*over a year ago* digs into back catalogues). Ask for a number of
+  episodes or for **hours of listening**, counted at the speed you play each podcast.
+- **Fair to every podcast.** By default each podcast gets the same chance, so a daily news
+  show with thousands of episodes doesn't drown out a monthly one.
+- Swap or drop any pick, then play them, add them to *Up next*, or replace *Up next* with
+  them. Each can be undone.
+- **Random episode** on every podcast's page, and **Shuffle** on *Up next*, which puts it
+  in a random order once (with Undo).
+
+### Lengths
+
+- **Episode lengths were wrong** for most podcasts that write them as minutes and seconds
+  (`9:35` was read as 9 seconds). They're read properly now, and the stored ones are put
+  right the first time 0.9 starts: every feed is read again in full once.
+- **Filter by length.** The Inbox, *New episodes* and each podcast's page have a *Length*
+  button: under 15 minutes, an hour or longer, two hours or longer, and more. The choice
+  holds on every page until you clear it. *Dismiss the day* only dismisses what is shown.
+
 ## 0.8.0 (9 December 2026)
 
 ### Your PCs, in step

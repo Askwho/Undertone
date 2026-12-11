@@ -4,10 +4,11 @@
   import { api, type Episode, type Podcast, type TrimLevel } from "../lib/api";
   import { engine, player } from "../lib/engine.svelte";
   import { pubDate, speedLabel } from "../lib/format";
-  import { goBack, notify, openMenuBelow, podcastById, ui, type MenuEntry } from "../lib/store.svelte";
+  import { go, goBack, lengthArg, notify, openMenuBelow, podcastById, ui, type MenuEntry } from "../lib/store.svelte";
   import Artwork from "../components/Artwork.svelte";
   import EpisodeRow from "../components/EpisodeRow.svelte";
   import Icon from "../components/Icon.svelte";
+  import LengthFilter from "../components/LengthFilter.svelte";
 
   let { id }: { id: number } = $props();
 
@@ -53,7 +54,7 @@
   }
 
   async function load(reset: boolean) {
-    const next = await api.podcastEpisodes(id, unplayedOnly, oldestFirst, reset ? 0 : eps.length, PAGE);
+    const next = await api.podcastEpisodes(id, unplayedOnly, oldestFirst, reset ? 0 : eps.length, PAGE, lengthArg());
     eps = reset ? next : [...eps, ...next];
     done = next.length < PAGE;
   }
@@ -62,6 +63,7 @@
     id;
     unplayedOnly;
     oldestFirst;
+    ui.length;
     ui.libraryTick;
     api.getPodcast(id).then((p) => (pod = p));
     load(true);
@@ -91,6 +93,7 @@
     if (!pod) return;
     const p = pod;
     const items: MenuEntry[] = [
+      { label: "Shuffle this podcast…", icon: "shuffle", run: () => go({ name: "shuffle", podcastId: p.id }) },
       { label: "Mark all as played", icon: "check", disabled: !p.unplayedCount, run: allPlayed },
       { label: "Check for new episodes", icon: "refresh", run: refresh },
       "sep",
@@ -104,6 +107,15 @@
     items.push("sep", { label: "Unsubscribe…", icon: "trash", danger: true, run: () => (confirmUnsub = true) });
     openMenuBelow(e, items);
   }
+  /** Plays an unplayed episode of this podcast picked at random (of the length chosen, if one is). */
+  async function playRandom() {
+    const len = lengthArg();
+    await engine.playFound(async () => {
+      const [ep] = await api.shuffle({ podcasts: [id], minLen: len?.min, maxLen: len?.max, count: 1 }).catch(() => []);
+      if (!ep) notify(len ? "No unplayed episode of that length" : "Every episode has been played");
+      return ep ? api.episode(ep.id) : null;
+    });
+  }
   async function refresh() {
     await api.refresh(id);
     notify("Checking for new episodes");
@@ -113,7 +125,7 @@
     // Asked of the library, not of the page: in a long serial the first unplayed
     // episode can be hundreds of rows below what has been loaded.
     await engine.playFound(async () => {
-      const [unplayed] = await api.podcastEpisodes(id, true, oldestFirst, 0, 1).catch(() => []);
+      const [unplayed] = await api.podcastEpisodes(id, true, oldestFirst, 0, 1, lengthArg()).catch(() => []);
       const ep = unplayed ?? eps[0];
       return ep ? api.episode(ep.id) : null;
     });
@@ -141,6 +153,9 @@
         <div class="actions">
           <button class="btn primary" onclick={playFirst} disabled={!eps.length}>
             <Icon name="play" size={14} />{oldestFirst ? "Play next unplayed" : "Play latest"}
+          </button>
+          <button class="btn" onclick={playRandom} disabled={!pod.unplayedCount} title="Play an unplayed episode picked at random">
+            <Icon name="shuffle" size={15} />Random episode
           </button>
           <button class="btn" class:on={optionsOpen} onclick={() => (optionsOpen = !optionsOpen)} aria-expanded={optionsOpen}>
             <Icon name="sliders" size={15} />Playback{#if custom}<i class="customdot" title="This podcast has its own settings"></i>{/if}
@@ -208,10 +223,11 @@
         <button class:on={!oldestFirst} onclick={() => setOrder(false)}>Newest first</button>
         <button class:on={oldestFirst} onclick={() => setOrder(true)}>Oldest first</button>
       </div>
+      <LengthFilter />
     </div>
     {#each eps as ep (ep.id)}<EpisodeRow {ep} showArt={false} />{/each}
     {#if !eps.length}
-      <p class="empty">{pod.episodeCount ? "No unplayed episodes." : pod.lastChecked ? "This feed has no playable episodes." : "Fetching episodes…"}</p>
+      <p class="empty">{ui.length !== "any" ? "No episodes of that length." : pod.episodeCount ? "No unplayed episodes." : pod.lastChecked ? "This feed has no playable episodes." : "Fetching episodes…"}</p>
     {/if}
     {#if !done}<button class="btn more" onclick={() => load(false)}>{oldestFirst ? "Show later episodes" : "Show older episodes"}</button>{/if}
   {/if}

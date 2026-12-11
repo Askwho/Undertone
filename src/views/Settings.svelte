@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type AudioApp, type FoundPc, type Hotkeys, type PeerPc, type TrimLevel } from "../lib/api";
+  import { api, type AudioApp, type FoundPc, type Hotkeys, type PeerPc, type PocketCastsInfo, type TrimLevel } from "../lib/api";
   import { engine } from "../lib/engine.svelte";
   import { bytes, span, speedLabel } from "../lib/format";
   import { checkForUpdate, go, loadKept, loadSync, notify, saveSettings, ui } from "../lib/store.svelte";
@@ -70,6 +70,7 @@
     { id: "playback", label: "Playback" },
     { id: "listening", label: "Listening" },
     { id: "pcs", label: "Other PCs" },
+    { id: "pocketcasts", label: "Pocket Casts" },
     { id: "library", label: "Downloads" },
     { id: "about", label: "Undertone" },
   ];
@@ -158,6 +159,46 @@
     saveSettings();
   }
   const pct = (v: number, lo: number, hi: number) => `${((v - lo) / (hi - lo)) * 100}%`;
+
+  // ---------- Pocket Casts ----------
+
+  let pcInfo = $state<PocketCastsInfo | null>(null);
+  let pcBusy = $state(false);
+  $effect(() => {
+    api.pcInfo().then((i) => (pcInfo = i)).catch(() => {});
+    const off = listen<PocketCastsInfo>("pocketcasts-changed", (e) => (pcInfo = e.payload));
+    return () => {
+      off.then((f) => f());
+    };
+  });
+  async function pcConnect() {
+    pcBusy = true;
+    try {
+      pcInfo = await api.pcConnect();
+      if (pcInfo.pairing) openUrl(pcInfo.pairing.url);
+    } catch (e) {
+      notify(`Couldn't reach Pocket Casts: ${e}`);
+    }
+    pcBusy = false;
+  }
+  async function pcDisconnect() {
+    if (!(await confirm("Disconnect Pocket Casts? What's played stays as it is in both.", { title: "Undertone", kind: "warning" }))) return;
+    pcInfo = await api.pcDisconnect();
+  }
+  async function pcSyncNow() {
+    pcBusy = true;
+    try {
+      pcInfo = await api.pcSyncNow();
+    } catch (e) {
+      notify(String(e));
+    }
+    pcBusy = false;
+  }
+  const pcWhen = (t: number | null) => {
+    if (!t) return "not yet";
+    const mins = Math.round((Date.now() / 1000 - t) / 60);
+    return mins < 1 ? "just now" : mins < 60 ? `${mins} min ago` : new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+  };
 
   // ---------- your other PCs ----------
 
@@ -640,6 +681,73 @@
             beside it, in case you want it back. This PC's audiobooks stay, and the other PC can play them too.
           </p>
         {/if}
+      {/if}
+    </section>
+
+    <section id="set-pocketcasts">
+      <h2>Pocket Casts</h2>
+      {#if !pcInfo}
+        <p class="lead faint">…</p>
+      {:else if pcInfo.connected}
+        <p class="lead">
+          What you play here shows as played in Pocket Casts, and what you play there shows as played here, for the podcasts you follow in both.
+        </p>
+        <div class="rows">
+          <div class="row">
+            <span class="what">
+              <span class="pcname"><i class="dot" class:on={!pcInfo.error}></i>Connected</span>
+              <small class:bad={!!pcInfo.error}>
+                {#if pcInfo.error}
+                  {pcInfo.error}
+                {:else if pcInfo.busy}
+                  {pcInfo.busy}…
+                {:else}
+                  Last synced {pcWhen(pcInfo.lastSync)}. {pcInfo.podcastsMatched.toLocaleString()} of the {pcInfo.podcastsThere.toLocaleString()} podcasts you follow
+                  there are matched here, {pcInfo.episodesMatched.toLocaleString()} episodes.
+                {/if}
+              </small>
+              {#if pcInfo.report}<small>The first sync: {pcInfo.report}</small>{/if}
+            </span>
+            <button class="btn" onclick={pcSyncNow} disabled={pcBusy || !!pcInfo.busy}>{pcInfo.busy ? "Syncing…" : "Sync now"}</button>
+          </div>
+          <label class="row">
+            <span class="what">Keep your place in episodes in step too<small>Start on your phone, carry on here, and the other way round.</small></span>
+            <input class="switch" type="checkbox" checked={pcInfo.positions} onchange={async (e) => (pcInfo = await api.pcSetPositions(e.currentTarget.checked))} />
+          </label>
+          <div class="row">
+            <span class="what">Disconnect<small>Undertone stops syncing and forgets the sign-in.</small></span>
+            <button class="btn" onclick={pcDisconnect}>Disconnect</button>
+          </div>
+        </div>
+      {:else if pcInfo.pairing}
+        <div class="rows">
+          <div class="row">
+            <span class="what">
+              <span class="code num">{pcInfo.pairing.code}</span>
+              <small>
+                Approve this code in Pocket Casts: the page should have opened in your browser. Sign in there however you usually do. Undertone
+                carries on by itself once it's approved.
+              </small>
+            </span>
+            <button class="btn" onclick={() => openUrl(pcInfo!.pairing!.url)}>Open the page</button>
+            <button class="btn quiet" onclick={async () => (pcInfo = await api.pcCancel())}>Cancel</button>
+          </div>
+        </div>
+      {:else}
+        <p class="lead">
+          Connect your Pocket Casts account to keep what's played the same in both: play an episode on your phone and it shows as played here,
+          and the other way round.
+        </p>
+        {#if pcInfo.error}<div class="warn">{pcInfo.error}</div>{/if}
+        <div class="rows">
+          <div class="row">
+            <span class="what">Pocket Casts<small>Shows a code to approve on the Pocket Casts website.</small></span>
+            <button class="btn primary" onclick={pcConnect} disabled={pcBusy}>Connect</button>
+          </div>
+        </div>
+        <p class="note">
+          Pocket Casts has no public way in for other apps, so this uses the one its own apps use. It may stop working if they change it.
+        </p>
       {/if}
     </section>
 

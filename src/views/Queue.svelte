@@ -3,7 +3,7 @@
   import { api } from "../lib/api";
   import { engine, player } from "../lib/engine.svelte";
   import { span } from "../lib/format";
-  import { podcastById, ui } from "../lib/store.svelte";
+  import { notify, podcastById, ui } from "../lib/store.svelte";
   import EpisodeRow from "../components/EpisodeRow.svelte";
   import Icon from "../components/Icon.svelte";
 
@@ -25,6 +25,26 @@
   function playTop() {
     const now = current?.id;
     engine.playFound(async () => (await api.queue()).find((e) => e.id !== now));
+  }
+
+  /** Puts Up next in a random order, once. Undo puts it back. */
+  async function shuffleQueue() {
+    const was = ui.queue.map((e) => e.id);
+    if (was.length < 2) return;
+    const ids = [...was];
+    for (let i = ids.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [ids[i], ids[j]] = [ids[j], ids[i]];
+    }
+    ui.queue = await api.queueSet(ids);
+    notify("Shuffled Up next", {
+      label: "Undo",
+      run: async () => {
+        // The old order, for what is still there; anything added since goes at the end.
+        const now = ui.queue.map((e) => e.id);
+        ui.queue = await api.queueSet([...was.filter((id) => now.includes(id)), ...now.filter((id) => !was.includes(id))]);
+      },
+    });
   }
 
   async function move(id: number, delta: number) {
@@ -190,6 +210,7 @@
     {#if ui.queue.length}
       <div class="acts">
         <button class="btn primary" onclick={playTop}><Icon name="play" size={14} />Play from the top</button>
+        {#if ui.queue.length > 1}<button class="btn" onclick={shuffleQueue} title="Put Up next in a random order"><Icon name="shuffle" size={15} />Shuffle</button>{/if}
         <button class="btn quiet" onclick={clearQueue}>Clear</button>
       </div>
     {/if}

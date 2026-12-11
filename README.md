@@ -80,6 +80,14 @@ shows "Update". One click installs it, and Undertone never updates without askin
   go through recent episodes, queue what you want and dismiss the rest.
 - **Skip intros and outros.** Set skip times per podcast, and automatically queue new
   episodes from chosen podcasts.
+- **Shuffle.** Let Undertone pick: from every podcast, the Inbox or chosen ones, by length
+  and age, a number of episodes or a few hours of listening, every podcast with an equal
+  chance. Or press *Random episode* on a podcast's page.
+- **Filter by length.** Show only long episodes (or short ones) in the Inbox, *New
+  episodes* and on a podcast's page.
+- **Pocket Casts.** Connect your account under *Settings* and what's played (and your
+  place in each episode) stays the same in both, for the podcasts you follow in both. It
+  uses the protocol Pocket Casts' own apps use, as there is no public one.
 - **Keeps your place.** Comes back where you were after quitting, a restart or a crash.
 
 ## Audiobooks

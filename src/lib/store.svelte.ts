@@ -1,4 +1,4 @@
-import { api, type Book, type BookScan, type Episode, type KeptList, type MixState, type Podcast, type RefreshProgress, type Settings, type SyncInfo, type UpdateInfo } from "./api";
+import { api, type Book, type BookScan, type Episode, type KeptList, type Length, type MixState, type Podcast, type RefreshProgress, type Settings, type SyncInfo, type UpdateInfo } from "./api";
 
 export type View =
   | { name: "home" }
@@ -12,6 +12,8 @@ export type View =
   | { name: "shelf"; series: string }
   | { name: "book"; id: number }
   | { name: "history" }
+  /** Shuffle, set to one podcast if opened from its page. */
+  | { name: "shuffle"; podcastId?: number }
   | { name: "search"; q: string }
   | { name: "add" }
   | { name: "settings" };
@@ -62,7 +64,35 @@ export const ui = $state({
   sync: null as SyncInfo | null,
   /** Copies kept on this PC of audiobooks on another PC. */
   kept: { episodes: [], books: [], busy: {}, bytes: 0 } as KeptList,
+  /** How long the episodes in the Inbox, New episodes and podcast pages may be (a key of `lengths`). */
+  length: (localStorage.getItem("undertone.length") ?? "any") as string,
 });
+
+/** The lengths an episode list can be cut to, in minutes. */
+export const lengths: { key: string; label: string; short: string; min: number | null; max: number | null }[] = [
+  { key: "any", label: "Any length", short: "Any length", min: null, max: null },
+  { key: "u15", label: "Under 15 minutes", short: "Under 15 min", min: null, max: 15 },
+  { key: "u30", label: "Under 30 minutes", short: "Under 30 min", min: null, max: 30 },
+  { key: "m30", label: "30 minutes to an hour", short: "30–60 min", min: 30, max: 60 },
+  { key: "o45", label: "45 minutes or longer", short: "45 min +", min: 45, max: null },
+  { key: "o60", label: "An hour or longer", short: "1 hr +", min: 60, max: null },
+  { key: "o90", label: "90 minutes or longer", short: "90 min +", min: 90, max: null },
+  { key: "o120", label: "Two hours or longer", short: "2 hr +", min: 120, max: null },
+];
+
+export const lengthOf = (key: string) => lengths.find((l) => l.key === key) ?? lengths[0];
+
+/** A length key as the library wants it (seconds), or null for any length. */
+export function lengthArg(key: string = ui.length): Length | null {
+  const l = lengthOf(key);
+  if (l.min == null && l.max == null) return null;
+  return { min: l.min != null ? l.min * 60 : null, max: l.max != null ? l.max * 60 : null };
+}
+
+export function setLength(key: string) {
+  ui.length = key;
+  localStorage.setItem("undertone.length", key);
+}
 
 /** A copy of this book from another PC is kept on this one. */
 export const isKept = (b: Pick<Book, "id" | "kept">) => b.kept || ui.kept.books.includes(b.id);

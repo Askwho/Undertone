@@ -101,6 +101,55 @@ pub struct AnalysisRow {
     pub chapters_json: String,
 }
 
+/// How long the episodes in a list may be, in seconds. Either end may be open; with
+/// either set, episodes whose length isn't known are left out.
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
+pub struct Length {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
+impl Length {
+    /// The condition to add to a WHERE clause ("" for any length). Numbers only, so safe to format in.
+    fn sql(&self) -> String {
+        let ok = |v: Option<f64>| v.filter(|x| x.is_finite() && *x > 0.0);
+        let mut s = String::new();
+        if let Some(m) = ok(self.min) {
+            s += &format!(" AND e.duration >= {m}");
+        }
+        if let Some(m) = ok(self.max) {
+            s += &format!(" AND e.duration < {m}");
+        }
+        s
+    }
+}
+
+/// What Shuffle picks from, and how many.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShuffleOpts {
+    /// Only these podcasts (none: all of them).
+    pub podcasts: Option<Vec<i64>>,
+    /// Only what is in the Inbox, which reaches back this many days.
+    pub inbox_days: Option<i64>,
+    pub min_len: Option<f64>,
+    pub max_len: Option<f64>,
+    /// Published in the last so many days.
+    pub newer_than_days: Option<i64>,
+    /// Published more than so many days ago: the back catalogue.
+    pub older_than_days: Option<i64>,
+    pub include_played: bool,
+    /// Give every podcast the same chance, rather than every episode.
+    pub spread: bool,
+    pub count: i64,
+    /// Seconds of listening to fill, instead of a count: at the speed each podcast plays
+    /// at, its own or `default_speed`.
+    pub budget: Option<f64>,
+    pub default_speed: Option<f64>,
+    /// Episodes not to pick (already picked, or turned down).
+    pub exclude: Vec<i64>,
+}
+
 const EP_COLS: &str = "e.id, e.podcast_id, p.title, e.guid, e.title, e.pub_date, e.duration, e.url, e.mime, \
     e.size, e.image_url, e.position, e.played, e.last_played_at, e.download_path IS NOT NULL, \
     (SELECT q.pos FROM queue q WHERE q.episode_id = e.id), e.link, e.dismissed";
@@ -309,6 +358,39 @@ fn migrate(conn: &Connection) -> Result<()> {
              ALTER TABLE book_files ADD COLUMN remote_id INTEGER;
              ALTER TABLE bookmarks ADD COLUMN uid TEXT;
              PRAGMA user_version = 5;
+             COMMIT;",
+        )?;
+    }
+    if version < 6 {
+        // Lengths written "M:SS" were stored as M seconds (feed-rs reads only "H:MM:SS").
+        // Episodes still in their feeds are put right by reading every feed once more in
+        // full (no etag); for older ones, a file far too big for its length was given in
+        // minutes, so that is undone, to the middle of the minute. 64 kB a second is past
+        // any podcast's audio bitrate, and video is left alone.
+        conn.execute_batch(
+            "BEGIN;
+             UPDATE episodes SET duration = duration * 60 + 30
+               WHERE duration > 0 AND duration < 100 AND duration = CAST(duration AS INTEGER)
+                 AND size > 0 AND size / duration > 64000 AND COALESCE(mime, '') NOT LIKE 'video/%';
+             UPDATE podcasts SET etag = NULL, last_modified = NULL;
+             PRAGMA user_version = 6;
+             COMMIT;",
+        )?;
+    }
+    if version < 7 {
+        // Pocket Casts (pocketcasts.rs): each podcast there and the one here it matches,
+        // each episode there and the one here, the state it was last seen in there, and
+        // the state both sides last agreed on.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE pc_podcasts(uuid TEXT PRIMARY KEY, podcast_id INTEGER, listed_at INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE pc_episodes(
+               uuid TEXT PRIMARY KEY, podcast_uuid TEXT NOT NULL, episode_id INTEGER,
+               pc_state INTEGER, pc_pos REAL NOT NULL DEFAULT 0,
+               base_state INTEGER, base_pos REAL NOT NULL DEFAULT 0);
+             CREATE INDEX pc_ep_episode ON pc_episodes(episode_id);
+             CREATE INDEX pc_ep_podcast ON pc_episodes(podcast_uuid);
+             PRAGMA user_version = 7;
              COMMIT;",
         )?;
     }
@@ -591,20 +673,69 @@ impl Db {
         oldest_first: bool,
         offset: i64,
         limit: i64,
+        len: Length,
     ) -> Result<Vec<Episode>> {
         let filter = if unplayed_only { "AND e.played = 0" } else { "" };
         let order = if oldest_first { "e.pub_date ASC, e.id ASC" } else { "e.pub_date DESC, e.id DESC" };
+        let len = len.sql();
         self.episodes_where(
-            &format!("WHERE e.podcast_id = ?1 {filter} ORDER BY {order} LIMIT ?2 OFFSET ?3"),
+            &format!("WHERE e.podcast_id = ?1 {filter} {len} ORDER BY {order} LIMIT ?2 OFFSET ?3"),
             params![podcast_id, limit, offset],
         )
     }
 
-    pub fn latest(&self, offset: i64, limit: i64) -> Result<Vec<Episode>> {
+    pub fn latest(&self, offset: i64, limit: i64, len: Length) -> Result<Vec<Episode>> {
+        let len = len.sql();
         self.episodes_where(
-            "WHERE e.played = 0 AND e.pub_date <= ?3 ORDER BY e.pub_date DESC LIMIT ?1 OFFSET ?2",
+            &format!("WHERE e.played = 0 AND e.pub_date <= ?3 {len} ORDER BY e.pub_date DESC LIMIT ?1 OFFSET ?2"),
             params![limit, offset, now() + 86_400],
         )
+    }
+
+    /// Episodes picked at random for Shuffle, in the order they should play.
+    pub fn shuffle(&self, o: &ShuffleOpts) -> Result<Vec<Episode>> {
+        let mut cond = vec![if o.include_played { "1 = 1".to_string() } else { "e.played = 0".to_string() }];
+        cond.push(format!("e.pub_date <= {}", now() + 86_400));
+        // What is already lined up, or playing, isn't picked again.
+        cond.push("NOT EXISTS (SELECT 1 FROM queue q WHERE q.episode_id = e.id)".into());
+        if let Some(ids) = o.podcasts.as_ref().filter(|v| !v.is_empty()) {
+            let list: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+            cond.push(format!("e.podcast_id IN ({})", list.join(",")));
+        }
+        if let Some(days) = o.inbox_days {
+            cond.push(format!("e.dismissed = 0 AND p.skip_inbox = 0 AND e.pub_date > {}", now() - days.max(1) * 86_400));
+        }
+        if let Some(d) = o.newer_than_days {
+            cond.push(format!("e.pub_date > {}", now() - d.max(1) * 86_400));
+        }
+        if let Some(d) = o.older_than_days {
+            cond.push(format!("e.pub_date <= {}", now() - d.max(1) * 86_400));
+        }
+        if !o.exclude.is_empty() {
+            let list: Vec<String> = o.exclude.iter().map(|i| i.to_string()).collect();
+            cond.push(format!("e.id NOT IN ({})", list.join(",")));
+        }
+        let speed = o.default_speed.filter(|s| s.is_finite() && *s > 0.1).unwrap_or(1.0);
+        // The length that counts towards a budget is the time it takes to hear.
+        let sql = format!(
+            "SELECT e.id, e.podcast_id, e.duration / COALESCE(NULLIF(p.speed, 0), {speed}) \
+             FROM episodes e JOIN podcasts p ON p.id = e.podcast_id WHERE {} {}",
+            cond.join(" AND "),
+            Length { min: o.min_len, max: o.max_len }.sql()
+        );
+        let pool: Vec<(i64, i64, Option<f64>)> = {
+            let c = self.conn();
+            let v = c.prepare(&sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+            v
+        };
+        let picks = crate::shuffle::pick(pool, o.count, o.budget, o.spread);
+        if picks.is_empty() {
+            return Ok(vec![]);
+        }
+        let list: Vec<String> = picks.iter().map(|i| i.to_string()).collect();
+        let mut eps = self.episodes_where(&format!("WHERE e.id IN ({})", list.join(",")), [])?;
+        eps.sort_by_key(|e| picks.iter().position(|p| *p == e.id).unwrap_or(usize::MAX));
+        Ok(eps)
     }
 
     // ---------- the Inbox ----------
@@ -613,11 +744,12 @@ impl Db {
     /// first. With `dismissed`, the ones that were dismissed instead. `before` is the
     /// (pub_date, id) of the last episode already shown, for the next page; paging by
     /// position would skip episodes as the list shrinks under the listener's hands.
-    pub fn inbox(&self, days: i64, dismissed: bool, before: Option<(i64, i64)>, limit: i64) -> Result<Vec<Episode>> {
+    pub fn inbox(&self, days: i64, dismissed: bool, before: Option<(i64, i64)>, limit: i64, len: Length) -> Result<Vec<Episode>> {
         let (date, id) = before.unwrap_or((i64::MAX, i64::MAX));
+        let len = len.sql();
         self.episodes_where(
             &format!(
-                "WHERE {INBOX} AND e.dismissed = ?3 AND (e.pub_date < ?4 OR (e.pub_date = ?4 AND e.id < ?5)) \
+                "WHERE {INBOX} AND e.dismissed = ?3 AND (e.pub_date < ?4 OR (e.pub_date = ?4 AND e.id < ?5)) {len} \
                  ORDER BY e.pub_date DESC, e.id DESC LIMIT ?6"
             ),
             params![now() - days.max(1) * 86_400, now() + 86_400, dismissed, date, id, limit],
@@ -645,12 +777,14 @@ impl Db {
 
     /// Dismisses everything in the Inbox published in [from, to), optionally from one
     /// podcast only. Returns what it dismissed, so that can be undone.
-    pub fn dismiss_inbox(&self, days: i64, from: i64, to: i64, podcast_id: Option<i64>) -> Result<Vec<i64>> {
+    /// With a length given, only episodes of that length go: the ones on screen.
+    pub fn dismiss_inbox(&self, days: i64, from: i64, to: i64, podcast_id: Option<i64>, len: Length) -> Result<Vec<i64>> {
         let ids: Vec<i64> = {
             let c = self.conn();
+            let len = len.sql();
             let sql = format!(
                 "SELECT e.id FROM episodes e JOIN podcasts p ON p.id = e.podcast_id \
-                 WHERE {INBOX} AND e.dismissed = 0 AND e.pub_date >= ?3 AND e.pub_date < ?4 AND (?5 IS NULL OR e.podcast_id = ?5)"
+                 WHERE {INBOX} AND e.dismissed = 0 AND e.pub_date >= ?3 AND e.pub_date < ?4 AND (?5 IS NULL OR e.podcast_id = ?5) {len}"
             );
             let v = c
                 .prepare(&sql)?
@@ -1048,7 +1182,7 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
-    use super::{display_title, now, Db};
+    use super::{display_title, now, Db, Length, ShuffleOpts};
 
     #[test]
     fn inbox_holds_recent_undismissed_unqueued_episodes() {
@@ -1072,42 +1206,95 @@ mod tests {
             add(5, quiet, 1, 0);
             add(6, pod, 4, 0);
         }
+        const L: Length = Length { min: None, max: None };
         let ids = |v: Vec<super::Episode>| v.into_iter().map(|e| e.id).collect::<Vec<_>>();
         // Newest first; episodes published at the same moment go by id.
-        assert_eq!(ids(db.inbox(7, false, None, 50).unwrap()), vec![5, 1, 2, 6]);
+        assert_eq!(ids(db.inbox(7, false, None, 50, L).unwrap()), vec![5, 1, 2, 6]);
         assert_eq!(db.inbox_count(7).unwrap(), 4);
-        assert_eq!(ids(db.inbox(60, false, None, 50).unwrap()), vec![5, 1, 2, 6, 4]);
+        assert_eq!(ids(db.inbox(60, false, None, 50, L).unwrap()), vec![5, 1, 2, 6, 4]);
 
         // Paging continues after the last one shown, even as the list changes.
-        let first = db.inbox(7, false, None, 2).unwrap();
+        let first = db.inbox(7, false, None, 2, L).unwrap();
         let last = first.last().unwrap();
-        assert_eq!(ids(db.inbox(7, false, Some((last.pub_date, last.id)), 2).unwrap()), vec![2, 6]);
+        assert_eq!(ids(db.inbox(7, false, Some((last.pub_date, last.id)), 2, L).unwrap()), vec![2, 6]);
 
         // Dismissing sticks, and shows under "dismissed".
         db.set_dismissed(&[2], true).unwrap();
-        assert_eq!(ids(db.inbox(7, false, None, 50).unwrap()), vec![5, 1, 6]);
-        assert_eq!(ids(db.inbox(7, true, None, 50).unwrap()), vec![2]);
+        assert_eq!(ids(db.inbox(7, false, None, 50, L).unwrap()), vec![5, 1, 6]);
+        assert_eq!(ids(db.inbox(7, true, None, 50, L).unwrap()), vec![2]);
         assert!(db.episode(2).unwrap().unwrap().dismissed);
 
         // Queued episodes have been dealt with; they come back if unqueued.
         db.set_queue(&[1]).unwrap();
-        assert_eq!(ids(db.inbox(7, false, None, 50).unwrap()), vec![5, 6]);
+        assert_eq!(ids(db.inbox(7, false, None, 50, L).unwrap()), vec![5, 6]);
         db.set_queue(&[]).unwrap();
 
         // A podcast can be kept out altogether.
         db.set_podcast_options(quiet, None, 0.0, 0.0, 0, true).unwrap();
-        assert_eq!(ids(db.inbox(7, false, None, 50).unwrap()), vec![1, 6]);
+        assert_eq!(ids(db.inbox(7, false, None, 50, L).unwrap()), vec![1, 6]);
 
         // Bulk dismissal of a stretch of days, one podcast only, returns what it took.
-        let took = db.dismiss_inbox(7, now() - 5 * day, now() - 3 * day, Some(pod)).unwrap();
+        let took = db.dismiss_inbox(7, now() - 5 * day, now() - 3 * day, Some(pod), L).unwrap();
         assert_eq!(took, vec![6]);
-        assert_eq!(ids(db.inbox(7, false, None, 50).unwrap()), vec![1]);
+        assert_eq!(ids(db.inbox(7, false, None, 50, L).unwrap()), vec![1]);
         db.set_dismissed(&took, false).unwrap();
         assert_eq!(db.inbox_count(7).unwrap(), 2);
 
         // Keep playing never chooses something that was dismissed.
         db.set_dismissed(&[1], true).unwrap();
         assert_eq!(db.next_auto(6).unwrap(), Some(5));
+    }
+
+    #[test]
+    fn length_filters_lists_and_shuffle_picks_from_them() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (a, _) = db.add_podcast("https://example.com/a", "A").unwrap();
+        let (b, _) = db.add_podcast("https://example.com/b", "B").unwrap();
+        let day = 86_400;
+        {
+            let c = db.conn();
+            let add = |id: i64, podcast: i64, age_days: i64, duration: Option<f64>| {
+                c.execute(
+                    "INSERT INTO episodes(id, podcast_id, guid, title, pub_date, duration, url, first_seen) VALUES (?1, ?2, ?1, 'e', ?3, ?4, 'u', ?3)",
+                    rusqlite::params![id, podcast, now() - age_days * day, duration],
+                )
+                .unwrap();
+            };
+            add(1, a, 1, Some(600.0));
+            add(2, a, 2, Some(3_900.0));
+            add(3, a, 3, None);
+            add(4, b, 400, Some(7_300.0));
+            add(5, b, 2, Some(2_000.0));
+        }
+        let ids = |v: Vec<super::Episode>| v.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        let long = Length { min: Some(3_600.0), max: None };
+        assert_eq!(ids(db.latest(0, 50, long).unwrap()), vec![2, 4]);
+        assert_eq!(ids(db.inbox(7, false, None, 50, long).unwrap()), vec![2]);
+        assert_eq!(ids(db.podcast_episodes(a, false, true, 0, 50, Length { min: None, max: Some(3_600.0) }).unwrap()), vec![1]);
+        // Dismissing a day with a length set leaves what isn't on screen.
+        let took = db.dismiss_inbox(7, now() - 3 * day, now(), Some(a), long).unwrap();
+        assert_eq!(took, vec![2]);
+
+        let mut o = ShuffleOpts { count: 10, ..Default::default() };
+        let mut got = ids(db.shuffle(&o).unwrap());
+        got.sort();
+        assert_eq!(got, vec![1, 2, 3, 4, 5]);
+        o.min_len = Some(3_600.0);
+        o.older_than_days = Some(365);
+        assert_eq!(ids(db.shuffle(&o).unwrap()), vec![4]);
+        // A budget is time to hear: at 2x, 600 s and 3,900 s fill 2,250 s between them.
+        let o2 = ShuffleOpts { podcasts: Some(vec![a]), budget: Some(2_250.0), default_speed: Some(2.0), ..Default::default() };
+        let mut got = ids(db.shuffle(&o2).unwrap());
+        got.sort();
+        assert_eq!(got, vec![1, 2]);
+        // Queued episodes aren't picked again.
+        db.set_queue(&[4]).unwrap();
+        assert!(db.shuffle(&o).unwrap().is_empty());
+        // The Inbox leaves out what was dismissed.
+        let o = ShuffleOpts { count: 10, inbox_days: Some(7), podcasts: Some(vec![a]), ..Default::default() };
+        let mut got = ids(db.shuffle(&o).unwrap());
+        got.sort();
+        assert_eq!(got, vec![1, 3]);
     }
 
     #[test]

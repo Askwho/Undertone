@@ -11,14 +11,16 @@ mod media;
 mod mix;
 mod mp4;
 mod overlay;
+mod pocketcasts;
 mod probe;
 mod settings;
+mod shuffle;
 mod smtc;
 mod sync;
 mod syncdb;
 mod update;
 
-use db::{Db, Episode, Podcast};
+use db::{Db, Episode, Length, Podcast, ShuffleOpts};
 use media::Media;
 use mix::{MixConfig, MixHandle, MixState};
 use serde::{Deserialize, Serialize};
@@ -556,20 +558,34 @@ async fn podcast_episodes(
     oldest_first: bool,
     offset: i64,
     limit: i64,
+    length: Option<Length>,
 ) -> R<Vec<Episode>> {
-    s.db.podcast_episodes(podcast_id, unplayed_only, oldest_first, offset, limit).map_err(err)
+    s.db.podcast_episodes(podcast_id, unplayed_only, oldest_first, offset, limit, length.unwrap_or_default()).map_err(err)
 }
 
 #[tauri::command]
-async fn latest_episodes(s: State<'_, Arc<App>>, offset: i64, limit: i64) -> R<Vec<Episode>> {
-    s.db.latest(offset, limit).map_err(err)
+async fn latest_episodes(s: State<'_, Arc<App>>, offset: i64, limit: i64, length: Option<Length>) -> R<Vec<Episode>> {
+    s.db.latest(offset, limit, length.unwrap_or_default()).map_err(err)
+}
+
+/// Episodes picked at random, in the order to play them.
+#[tauri::command]
+async fn shuffle(s: State<'_, Arc<App>>, opts: ShuffleOpts) -> R<Vec<Episode>> {
+    s.db.shuffle(&opts).map_err(err)
 }
 
 /// The Inbox (or, with `dismissed`, what has been dismissed from it), a page at a time.
 #[tauri::command]
 /// `days` is how far back the window asking is set to reach (another PC's may differ).
-async fn inbox(s: State<'_, Arc<App>>, dismissed: bool, before: Option<(i64, i64)>, limit: i64, days: Option<i64>) -> R<Vec<Episode>> {
-    s.db.inbox(days.unwrap_or(s.settings().inbox_days), dismissed, before, limit).map_err(err)
+async fn inbox(
+    s: State<'_, Arc<App>>,
+    dismissed: bool,
+    before: Option<(i64, i64)>,
+    limit: i64,
+    days: Option<i64>,
+    length: Option<Length>,
+) -> R<Vec<Episode>> {
+    s.db.inbox(days.unwrap_or(s.settings().inbox_days), dismissed, before, limit, length.unwrap_or_default()).map_err(err)
 }
 
 #[tauri::command]
@@ -586,8 +602,15 @@ async fn set_dismissed(s: State<'_, Arc<App>>, ids: Vec<i64>, dismissed: bool) -
 /// Dismisses everything in the Inbox published in [from, to), optionally from one
 /// podcast only. Returns the episodes it dismissed, so that can be undone.
 #[tauri::command]
-async fn dismiss_inbox(s: State<'_, Arc<App>>, from: i64, to: i64, podcast_id: Option<i64>, days: Option<i64>) -> R<Vec<i64>> {
-    s.db.dismiss_inbox(days.unwrap_or(s.settings().inbox_days), from, to, podcast_id).map_err(err)
+async fn dismiss_inbox(
+    s: State<'_, Arc<App>>,
+    from: i64,
+    to: i64,
+    podcast_id: Option<i64>,
+    days: Option<i64>,
+    length: Option<Length>,
+) -> R<Vec<i64>> {
+    s.db.dismiss_inbox(days.unwrap_or(s.settings().inbox_days), from, to, podcast_id, length.unwrap_or_default()).map_err(err)
 }
 
 #[tauri::command]
@@ -1686,6 +1709,8 @@ pub fn run() {
                 sync: in_step,
             }));
             sync::start(&handle);
+            app.manage(Arc::new(pocketcasts::PocketCasts::new(&handle.config().identifier)));
+            pocketcasts::start(&handle);
 
             build_windows(&handle)?;
             for label in ["main", "overlay"] {
@@ -1769,6 +1794,7 @@ pub fn run() {
             get_podcast,
             podcast_episodes,
             latest_episodes,
+            shuffle,
             inbox,
             inbox_count,
             set_dismissed,
@@ -1841,6 +1867,12 @@ pub fn run() {
             sync::sync_forget,
             sync::sync_set,
             sync::sync_now,
+            pocketcasts::pc_info,
+            pocketcasts::pc_connect,
+            pocketcasts::pc_cancel,
+            pocketcasts::pc_disconnect,
+            pocketcasts::pc_sync_now,
+            pocketcasts::pc_set_positions,
             sync::kept_list,
             sync::keep,
             sync::unkeep,

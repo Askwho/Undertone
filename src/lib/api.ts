@@ -388,20 +388,49 @@ export interface FoundPc {
   device: string;
 }
 
+/** How long the episodes in a list may be, in seconds; either end may be left open. */
+export interface Length {
+  min: number | null;
+  max: number | null;
+}
+
+/** What Shuffle picks from. Lengths in seconds. */
+export interface ShuffleOpts {
+  /** Only these podcasts; none for all of them. */
+  podcasts?: number[] | null;
+  /** Only what is in the Inbox, which reaches back this many days. */
+  inboxDays?: number | null;
+  minLen?: number | null;
+  maxLen?: number | null;
+  newerThanDays?: number | null;
+  olderThanDays?: number | null;
+  includePlayed?: boolean;
+  /** Every podcast gets the same chance, rather than every episode. */
+  spread?: boolean;
+  count?: number;
+  /** Seconds of listening to fill, instead of a count. */
+  budget?: number | null;
+  /** The speed podcasts without their own play at, for the budget. */
+  defaultSpeed?: number | null;
+  exclude?: number[];
+}
+
 export const api = {
   listPodcasts: () => lib<Podcast[]>("list_podcasts"),
   getPodcast: (id: number) => lib<Podcast | null>("get_podcast", { id }),
-  podcastEpisodes: (podcastId: number, unplayedOnly: boolean, oldestFirst: boolean, offset: number, limit: number) =>
-    lib<Episode[]>("podcast_episodes", { podcastId, unplayedOnly, oldestFirst, offset, limit }),
-  latest: (offset: number, limit: number) => lib<Episode[]>("latest_episodes", { offset, limit }),
+  podcastEpisodes: (podcastId: number, unplayedOnly: boolean, oldestFirst: boolean, offset: number, limit: number, length: Length | null = null) =>
+    lib<Episode[]>("podcast_episodes", { podcastId, unplayedOnly, oldestFirst, offset, limit, length }),
+  latest: (offset: number, limit: number, length: Length | null = null) => lib<Episode[]>("latest_episodes", { offset, limit, length }),
+  /** Episodes picked at random, in the order to play them. */
+  shuffle: (opts: ShuffleOpts) => lib<Episode[]>("shuffle", { opts }),
   /** The Inbox, or what was dismissed from it. `before` is [pubDate, id] of the last episode already loaded. */
-  inbox: (dismissed: boolean, before: [number, number] | null, limit: number, days: number | null = null) =>
-    lib<Episode[]>("inbox", { dismissed, before, limit, days }),
+  inbox: (dismissed: boolean, before: [number, number] | null, limit: number, days: number | null = null, length: Length | null = null) =>
+    lib<Episode[]>("inbox", { dismissed, before, limit, days, length }),
   inboxCount: (days: number | null = null) => lib<number>("inbox_count", { days }),
   setDismissed: (ids: number[], dismissed: boolean) => lib<void>("set_dismissed", { ids, dismissed }),
   /** Dismisses everything in the Inbox published in [from, to), optionally from one podcast. Returns the ids. */
-  dismissInbox: (from: number, to: number, podcastId: number | null = null, days: number | null = null) =>
-    lib<number[]>("dismiss_inbox", { from, to, podcastId, days }),
+  dismissInbox: (from: number, to: number, podcastId: number | null = null, days: number | null = null, length: Length | null = null) =>
+    lib<number[]>("dismiss_inbox", { from, to, podcastId, days, length }),
   inProgress: () => lib<Episode[]>("in_progress"),
   history: () => lib<Episode[]>("history"),
   episode: (id: number) => lib<Episode | null>("get_episode", { id }),
@@ -487,9 +516,32 @@ export const api = {
   keep: (kind: KeptKind, id: number) => invoke<void>("keep", { kind, id }),
   unkeep: (kind: KeptKind, id: number) => invoke<void>("unkeep", { kind, id }),
   unkeepAll: () => invoke<void>("unkeep_all"),
+  // Pocket Casts.
+  pcInfo: () => invoke<PocketCastsInfo>("pc_info"),
+  pcConnect: () => invoke<PocketCastsInfo>("pc_connect"),
+  pcCancel: () => invoke<PocketCastsInfo>("pc_cancel"),
+  pcDisconnect: () => invoke<PocketCastsInfo>("pc_disconnect"),
+  pcSyncNow: () => invoke<PocketCastsInfo>("pc_sync_now"),
+  pcSetPositions: (on: boolean) => invoke<PocketCastsInfo>("pc_set_positions", { on }),
 };
 
 export type KeptKind = "episode" | "book";
+
+/** Keeping played episodes (and places) in step with a Pocket Casts account. */
+export interface PocketCastsInfo {
+  connected: boolean;
+  email: string | null;
+  /** A pairing under way: the code to approve, and where. */
+  pairing: { code: string; url: string; expiresAt: number } | null;
+  busy: string | null;
+  error: string | null;
+  lastSync: number | null;
+  podcastsThere: number;
+  podcastsMatched: number;
+  episodesMatched: number;
+  positions: boolean;
+  report: string | null;
+}
 
 export interface KeptList {
   episodes: number[];
