@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.1 (11 December 2026)
+
+- **Web links open again.** *Open the page* when connecting Pocket Casts, and the website
+  links on episodes, podcasts and chapters, did nothing: Undertone wasn't allowed to open
+  web addresses. While connecting Pocket Casts, the address now shows too, in case your
+  browser doesn't open.
+
 ## 0.9.0 (11 December 2026)
 
 ### Pocket Casts

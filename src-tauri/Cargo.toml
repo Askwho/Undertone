@@ -1,6 +1,6 @@
 [package]
 name = "undertone"
-version = "0.9.0"
+version = "0.9.1"
 description = "A quiet podcast and audiobook player for listening while you game"
 authors = ["Askwho"]
 license = "MIT"

@@ -175,11 +175,14 @@
     pcBusy = true;
     try {
       pcInfo = await api.pcConnect();
-      if (pcInfo.pairing) openUrl(pcInfo.pairing.url);
+      if (pcInfo.pairing) pcOpen(pcInfo.pairing.url);
     } catch (e) {
       notify(`Couldn't reach Pocket Casts: ${e}`);
     }
     pcBusy = false;
+  }
+  function pcOpen(url: string) {
+    openUrl(url).catch(() => notify(`Couldn't open your browser. Go to ${url} instead.`));
   }
   async function pcDisconnect() {
     if (!(await confirm("Disconnect Pocket Casts? What's played stays as it is in both.", { title: "Undertone", kind: "warning" }))) return;
@@ -725,11 +728,11 @@
             <span class="what">
               <span class="code num">{pcInfo.pairing.code}</span>
               <small>
-                Approve this code in Pocket Casts: the page should have opened in your browser. Sign in there however you usually do. Undertone
-                carries on by itself once it's approved.
+                Approve this code in Pocket Casts at <span class="sel">{pcInfo.pairing.url.split("?")[0]}</span>: the page should have
+                opened in your browser. Sign in there however you usually do. Undertone carries on by itself once it's approved.
               </small>
             </span>
-            <button class="btn" onclick={() => openUrl(pcInfo!.pairing!.url)}>Open the page</button>
+            <button class="btn" onclick={() => pcOpen(pcInfo!.pairing!.url)}>Open the page</button>
             <button class="btn quiet" onclick={async () => (pcInfo = await api.pcCancel())}>Cancel</button>
           </div>
         </div>
@@ -1170,5 +1173,9 @@
     height: 28px;
     font-size: 12.5px;
     width: 230px;
+  }
+  .sel {
+    user-select: text;
+    color: var(--text);
   }
 </style>

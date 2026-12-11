@@ -5615,7 +5615,7 @@ dependencies = [
 
 [[package]]
 name = "undertone"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "ammonia",
  "anyhow",
